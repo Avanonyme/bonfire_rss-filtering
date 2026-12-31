@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed
+  xmlns="http://www.w3.org/2005/Atom"
+  xmlns:thr="http://purl.org/syndication/thread/1.0"
+  xmlns:activity="http://activitystrea.ms/spec/1.0/"
+  xmlns:poco="http://portablecontacts.net/spec/1.0"
+  xmlns:ostatus="http://ostatus.org/schema/1.0">
+
+  <id><%= based_url(@self_path) %></id>
+  <title><%= @name %></title>
+  <subtitle><%= @description %></subtitle>
+  <updated><%= most_recent_update(@activities) %></updated>
+  <link rel="self" href="<%= based_url(@self_path) %>" type="application/atom+xml"/>
+
+<%= for %{activity: activity} <- @activities || [] do %>
+  <%= render Bonfire.UI.Social.FeedView, "feed_activity.atom", Map.merge(assigns, prepare_activity(activity, author: true)) |> Map.put(:show_author, true) |> Map.put(:view_module, Bonfire.UI.Social.FeedView) %>
+<% end %>
+</feed>

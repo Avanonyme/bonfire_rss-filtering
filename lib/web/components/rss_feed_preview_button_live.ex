@@ -9,8 +9,8 @@ defmodule Bonfire.Rss.Web.RssFeedPreviewButtonLive do
   prop(feed_id, :string, default: nil)
   prop(rule_builder, :string, required: true)
 
-  data preview, :any, default: nil
-  data sync_status, :any, default: nil
+  data(preview, :any, default: nil)
+  data(sync_status, :any, default: nil)
 
   @impl true
   def update(assigns, socket) do

@@ -5,6 +5,7 @@ defmodule Bonfire.Rss.Web.RssSubscribeButtonLive do
   use Bonfire.UI.Common.Web, :stateless_component
 
   alias Bonfire.Boundaries.Circles
+  alias Bonfire.Rss.FeedExport
   alias Bonfire.Rss.Feeds
 
   prop(id, :string, default: nil)
@@ -13,8 +14,17 @@ defmodule Bonfire.Rss.Web.RssSubscribeButtonLive do
 
   @doc "Renders the RSS menu with add/manage modals."
   def render(assigns) do
+    circles = circles(assigns)
+    user = current_user(assigns)
+
     assigns
-    |> assign(label: l("RSS feeds"), circles: circles(assigns), feeds: feeds(assigns))
+    |> assign(
+      label: l("RSS feeds"),
+      circles: circles,
+      feeds: feeds(assigns),
+      export_feeds: export_feeds(circles, user),
+      signed_in?: match?(%{id: _}, user)
+    )
     |> render_sface()
   end
 
@@ -68,4 +78,13 @@ defmodule Bonfire.Rss.Web.RssSubscribeButtonLive do
       _ -> []
     end
   end
+
+  defp export_feeds(circles, %{id: _} = user) do
+    Enum.map(circles, fn {circle_id, name} ->
+      [rss, atom] = FeedExport.feed_paths(circle_id, user)
+      %{id: circle_id, name: name, rss: rss, atom: atom}
+    end)
+  end
+
+  defp export_feeds(_circles, _user), do: []
 end

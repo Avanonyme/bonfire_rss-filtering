@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:webfeeds="http://webfeeds.org/rss/1.0">
+  <channel>
+    <title><%= @name %></title>
+    <description><%= @description %></description>
+    <link><%= based_url(@self_path) %></link>
+
+<%= for %{activity: activity} <- @activities || [] do %>
+    <%= render Bonfire.UI.Social.FeedView, "feed_activity.rss", Map.merge(assigns, prepare_activity(activity, author: true)) |> Map.put(:show_author, true) |> Map.put(:view_module, Bonfire.UI.Social.FeedView) %>
+<% end %>
+  </channel>
+</rss>

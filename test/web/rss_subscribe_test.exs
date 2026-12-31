@@ -6,8 +6,12 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
 
   import Ecto.Query
 
+  import Bonfire.Posts.Fake, only: [fake_post!: 3]
+
   alias Bonfire.Boundaries.Circles
+  alias Bonfire.Me.Auth.URIAuthToken
   alias Bonfire.Rss.Bot
+  alias Bonfire.Rss.FeedExport
   alias Bonfire.Social.Import.Subscriptions
 
   @fixtures Path.expand("../fixtures", __DIR__)
@@ -100,7 +104,122 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     assert has_element?(view, "#rss-feed-menu_trigger")
     assert has_element?(view, "[data-role=rss_add_feed]")
     assert has_element?(view, "[data-role=rss_manage_feeds]")
+    assert has_element?(view, "[data-role=rss_export_feeds]")
     assert has_element?(view, @open_button)
+  end
+
+  describe "exporting a circle's feed" do
+    test "the export menu lists the person's circles with signed RSS and Atom links", %{
+      conn: conn,
+      circle: circle
+    } do
+      other = fake_user!()
+      {:ok, foreign_circle} = Circles.create(other, %{named: %{name: "Foreign circle"}})
+
+      {:ok, view, _html} = live(conn, "/feed/rss")
+      view |> element("[data-role=rss_export_feeds]") |> render_click()
+      html = render(view)
+
+      assert html =~ "Export a circle"
+      assert html =~ "Copy RSS URL"
+      assert html =~ "Feed readers"
+      assert has_element?(view, "[data-role=rss_export_circle][data-circle-id='#{circle.id}']")
+      refute html =~ "Foreign circle"
+
+      assert html =~ ~r{/rss/circles/#{circle.id}/feed\.rss\?token=}
+      assert html =~ ~r{/rss/circles/#{circle.id}/feed\.atom\?token=}
+      refute html =~ foreign_circle.id
+      refute html =~ "rss_circle"
+    end
+
+    for format <- ["rss", "atom"] do
+      test "the #{format} circle feed serves the circle's members' posts to a token, respecting boundaries",
+           %{
+             me: me,
+             circle: circle
+           } do
+        member = fake_user!()
+        other = fake_user!()
+        {:ok, _} = Circles.add_to_circles(member, circle, skip_boundary_check: true)
+
+        fake_post!(member, "public", %{
+          post_content: %{name: "Member post", html_body: "A post from a circle member"}
+        })
+
+        fake_post!(other, "public", %{
+          post_content: %{name: "Other post", html_body: "A post from someone outside the circle"}
+        })
+
+        fake_post!(member, "private", %{
+          post_content: %{name: "Private post", html_body: "A private post the owner cannot read"}
+        })
+
+        [rss_path, atom_path] = FeedExport.feed_paths(circle.id, me)
+        path = if unquote(format) == "rss", do: rss_path, else: atom_path
+
+        conn = conn() |> get(path)
+        assert conn.status == 200
+        assert [content_type] = get_resp_header(conn, "content-type")
+        assert content_type =~ "application/#{unquote(format)}+xml"
+
+        body = response(conn, 200)
+        assert body =~ "<title>Feed readers</title>"
+        assert body =~ "A post from a circle member"
+        assert body =~ "/rss/circles/#{circle.id}/feed.#{unquote(format)}"
+        refute body =~ "A post from someone outside the circle"
+        refute body =~ "A private post the owner cannot read"
+      end
+    end
+
+    test "only the circle's owner can fetch it, whether by session or token", %{
+      me: me,
+      account: account,
+      circle: circle
+    } do
+      other_account = fake_account!()
+      other = fake_user!(other_account)
+      path = "/rss/circles/#{circle.id}/feed.rss"
+
+      assert_not_found(fn -> get(conn(), path) end)
+      assert_not_found(fn -> get(conn(), path <> "?token=garbage") end)
+      assert_not_found(fn -> get(conn(user: other, account: other_account), path) end)
+
+      assert_not_found(fn ->
+        get(
+          conn(),
+          path <> "?token=" <> URIAuthToken.sign(other, "rss_circle", circle.id)
+        )
+      end)
+
+      assert conn(user: me, account: account) |> get(path) |> response(200) =~ "Feed readers"
+    end
+
+    test "a token is scoped to its circle and ends when subscription links are reset", %{
+      me: me,
+      circle: circle
+    } do
+      {:ok, other_circle} = Circles.create(me, %{named: %{name: "Another circle"}})
+      [rss_path, _atom_path] = FeedExport.feed_paths(circle.id, me)
+
+      token =
+        URI.parse(rss_path) |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("token")
+
+      other_path = "/rss/circles/#{other_circle.id}/feed.rss?token=#{token}"
+
+      assert conn() |> get(rss_path) |> response(200) =~ "Feed readers"
+      assert_not_found(fn -> get(conn(), other_path) end)
+
+      assert {:ok, _} = URIAuthToken.rotate_all(me)
+      assert_not_found(fn -> get(conn(), rss_path) end)
+
+      assert conn() |> get(hd(FeedExport.feed_paths(circle.id, me))) |> response(200) =~
+               "Feed readers"
+    end
+  end
+
+  defp assert_not_found(fun) do
+    assert error = assert_raise(Bonfire.Fail, fun)
+    assert Plug.Exception.status(error) == 404
   end
 
   test "the bot option in the form publishes the feed's posts as the bot, not as the person", %{
