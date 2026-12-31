@@ -6,12 +6,19 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
 
   import Ecto.Query
 
+  alias Bonfire.Boundaries.Circles
   alias Bonfire.Rss.Bot
   alias Bonfire.Social.Import.Subscriptions
 
   @fixtures Path.expand("../fixtures", __DIR__)
   @rss_path Path.join(@fixtures, "feed_rss.xml")
   @link "https://feeds.example.local/rss.xml"
+
+  @entry_urls [
+    "https://blog.example.local/script-dependencies",
+    "https://blog.example.local/email-dependencies",
+    "https://blog.example.local/kept-by-guid"
+  ]
 
   # Scope the selector to this modal because the feed header contains other modal buttons.
   @open_button "#Bonfire-UI-Common-OpenModalLive_Bonfire-Rss-Web-RssSubscribeButtonLive button"
@@ -28,13 +35,18 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     end)
   end
 
-  defp submit(view, link) do
+  defp submit(view, link, circle_id \\ nil, extra \\ %{}) do
+    params =
+      %{"link" => link}
+      |> Map.merge(if circle_id, do: %{"circle_id" => circle_id}, else: %{})
+      |> Map.merge(extra)
+
     view
     |> element(@open_button)
     |> render_click()
 
     view
-    |> form(@form, %{"link" => link})
+    |> form(@form, params)
     |> render_submit()
   end
 
@@ -58,7 +70,9 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
   setup do
     account = fake_account!()
     me = fake_user!(account)
-    {:ok, me: me, account: account, conn: conn(user: me, account: account)}
+    {:ok, circle} = Circles.create(me, %{named: %{name: "Feed readers"}})
+
+    {:ok, me: me, circle: circle, account: account, conn: conn(user: me, account: account)}
   end
 
   test "the :rss feed's header offers the subscribe button beside the feed's info button", %{
@@ -76,21 +90,32 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
 
   test "the bot option in the form publishes the feed's posts as the bot, not as the person", %{
     conn: conn,
-    me: me
+    me: me,
+    circle: circle
   } do
     serve(File.read!(@rss_path), "application/rss+xml")
     {:ok, view, _html} = live(conn, "/feed/rss")
 
     view |> element(@open_button) |> render_click()
 
-    assert view |> form(@form, %{"link" => @link, "as_bot" => "true"}) |> render_submit() =~
-             "Fetching that feed"
+    assert view
+           |> form(@form, %{"link" => @link, "as_bot" => "true", "circle_id" => circle.id})
+           |> render_submit() =~ "Fetching that feed"
 
     assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
 
-    # Persisting authorship keeps later syncs consistent with the initial import.
+    # Persisting authorship and the circle keeps later syncs consistent with the initial import.
     sub = Subscriptions.get_by_link(me, @link)
-    assert [%{"source" => "rss", "options" => %{"as_bot" => true}}] = Subscriptions.sources(sub)
+
+    assert [
+             %{
+               "source" => "rss",
+               "options" => %{"as_bot" => true},
+               "stage_options" => %{"to_circles" => [circle_id]}
+             }
+           ] = Subscriptions.sources(sub)
+
+    assert circle_id == circle.id
 
     assert bot = Bot.user()
     assert bot.id != me.id
@@ -106,16 +131,116 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
       )
 
     assert creator_id == bot.id
+    assert Bonfire.Boundaries.can?(me, :read, peered.id)
   end
 
-  test "an address that is not a feed is refused with its reason, and nothing is kept", %{
+  test "a feed's address needs one of the person's own circles", %{conn: conn, me: me} do
+    serve(File.read!(@rss_path), "application/rss+xml")
+    {:ok, view, _html} = live(conn, "/feed/rss")
+
+    assert submit(view, @link) =~ "Choose a circle"
+    assert Subscriptions.list(me) == []
+
+    other = fake_user!()
+    {:ok, other_circle} = Circles.create(other, %{named: %{name: "Not mine"}})
+    {:ok, view2, _html} = live(conn, "/feed/rss")
+
+    # Bypass the select's own options to mimic a submitted foreign circle id.
+    assert render_submit(view2, "Bonfire.Rss:subscribe", %{
+             "link" => @link,
+             "circle_id" => other_circle.id
+           }) =~ "Choose one of your circles"
+
+    assert Subscriptions.list(me) == []
+  end
+
+  test "filter rules from the form are stored and applied", %{
     conn: conn,
-    me: me
+    me: me,
+    circle: circle
   } do
     serve(File.read!(@rss_path), "application/rss+xml")
     {:ok, view, _html} = live(conn, "/feed/rss")
 
-    html = submit(view, "https://pages.example.local/page")
+    assert submit(view, @link, circle.id, %{"filter_include" => "Script"}) =~ "Fetching that feed"
+
+    assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+
+    assert [%{canonical_uri: "https://blog.example.local/script-dependencies"}] =
+             Bonfire.Federate.ActivityPub.Peered.list_by_canonical_uris(@entry_urls)
+
+    assert [%{"stage_options" => %{"filter" => %{"include" => ["Script"]}}}] =
+             Subscriptions.sources(Subscriptions.get_by_link(me, @link))
+  end
+
+  test "oversized filter text is refused before staging", %{
+    conn: conn,
+    me: me,
+    circle: circle
+  } do
+    serve(File.read!(@rss_path), "application/rss+xml")
+    {:ok, view, _html} = live(conn, "/feed/rss")
+
+    html =
+      submit(view, @link, circle.id, %{"filter_include" => String.duplicate("x", 4_001)})
+
+    assert html =~ "at most 4,000 bytes"
+    assert Subscriptions.list(me) == []
+  end
+
+  test "resubmitting a feed preserves its interval and bot setting", %{
+    conn: conn,
+    me: me,
+    circle: circle
+  } do
+    serve(File.read!(@rss_path), "application/rss+xml")
+    {:ok, view, _html} = live(conn, "/feed/rss")
+
+    assert submit(view, @link, circle.id, %{
+             "as_bot" => "true",
+             "filter_include" => "Script"
+           }) =~ "Fetching that feed"
+
+    assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+    sub = Subscriptions.get_by_link(me, @link)
+    assert {:ok, _} = Subscriptions.set_interval(sub, 60)
+
+    {:ok, view2, _html} = live(conn, "/feed/rss")
+
+    assert submit(view2, @link, circle.id, %{"filter_include" => "Email"}) =~
+             "Fetching that feed"
+
+    assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+
+    updated = Subscriptions.get_by_link(me, @link)
+    assert Subscriptions.data(updated)["interval"] == 60
+
+    assert [
+             %{
+               "options" => %{"as_bot" => true},
+               "stage_options" => %{"filter" => %{"include" => ["Email"]}}
+             }
+           ] =
+             Subscriptions.sources(updated)
+
+    assert Bonfire.Federate.ActivityPub.Peered.list_by_canonical_uris(@entry_urls)
+           |> Enum.map(& &1.canonical_uri)
+           |> Enum.sort() ==
+             [
+               "https://blog.example.local/email-dependencies",
+               "https://blog.example.local/script-dependencies"
+             ]
+  end
+
+  test "an address that is not a feed is refused with its reason, and nothing is kept", %{
+    conn: conn,
+    me: me,
+    circle: circle
+  } do
+    serve(File.read!(@rss_path), "application/rss+xml")
+    {:ok, view, _html} = live(conn, "/feed/rss")
+
+    html = submit(view, "https://pages.example.local/page", circle.id)
 
     assert html =~ "This feed could not be fetched"
     assert Subscriptions.list(me) == []
@@ -124,17 +249,21 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
   test "a feed's address is kept as the person's subscription, and its entries show in the :rss feed",
        %{
          conn: conn,
-         me: me
+         me: me,
+         circle: circle
        } do
     serve(File.read!(@rss_path), "application/rss+xml")
     {:ok, view, _html} = live(conn, "/feed/rss")
 
-    assert submit(view, @link) =~ "Fetching that feed"
+    assert submit(view, @link, circle.id) =~ "Fetching that feed"
 
     assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
 
     assert sub = Subscriptions.get_by_link(me, @link)
     assert Subscriptions.data(sub)["link"] == @link
+
+    assert [%{"stage_options" => %{"to_circles" => [circle_id]}}] = Subscriptions.sources(sub)
+    assert circle_id == circle.id
 
     {:ok, view2, _html} = live(conn, "/feed/rss")
     html = wait_for(view2, "Kept by its guid")

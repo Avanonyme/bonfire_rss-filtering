@@ -7,7 +7,9 @@
   open_btn_class="contents"
 >
   <p class="text-sm text-base-content/70">
-    {l("Paste the address of an RSS or Atom feed. Its new posts are imported here, tagged #rss.")}
+    {l(
+      "Paste the address of an RSS or Atom feed. Its new posts are imported here, tagged #rss, and only visible to the circle you choose (and to you)."
+    )}
   </p>
   <input
     type="url"
@@ -18,8 +20,40 @@
     aria-label={l("Feed address")}
     class="w-full input input-bordered"
   />
+  <label class="w-full form-control">
+    <span class="text-sm label-text">{l("Circle that can see its posts")}</span>
+    <select
+      name="circle_id"
+      required
+      class="w-full select select-bordered"
+      aria-label={l("Circle that can see its posts")}
+    >
+      <option value="" disabled selected>{l("Choose a circle")}</option>
+      <option :for={{circle_id, name} <- @circles} value={circle_id}>{name}</option>
+    </select>
+  </label>
+  <p :if={@circles == []} class="text-sm text-warning">
+    {l("Create a circle first.")}
+    <a href="/circles" class="link">{l("Manage circles")}</a>
+  </p>
+  <label class="w-full form-control">
+    <span class="text-sm label-text">{l("Only import entries containing")}</span>
+    <textarea name="filter_include" rows="2" class="w-full textarea textarea-bordered" />
+  </label>
+  <label class="w-full form-control">
+    <span class="text-sm label-text">{l("Skip entries containing")}</span>
+    <textarea name="filter_exclude" rows="2" class="w-full textarea textarea-bordered" />
+  </label>
+  <p class="text-xs text-base-content/70">
+    {l("One phrase per line. Matches title, text, author, or link, ignoring case. Skip rules win.")}
+  </p>
+  <p class="text-xs text-base-content/70">
+    {l(
+      "Submitting the same feed again updates its filters and circle while keeping its interval and bot setting. To turn off bot publishing, stop syncing the feed first."
+    )}
+  </p>
   <label class="flex items-center gap-2 text-sm cursor-pointer">
-    <input type="checkbox" name="as_bot" value="true" class="checkbox checkbox-sm" />
+    <input type="checkbox" name="as_bot" value="true" class="checkbox checkbox-sm">
     <span>{l("Publish as a bot instead of you")}</span>
   </label>
   <:open_btn>

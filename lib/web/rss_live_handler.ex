@@ -7,14 +7,32 @@ defmodule Bonfire.Rss.LiveHandler do
   use Bonfire.UI.Common.Web, :live_handler
 
   alias Bonfire.Common.Import
+  alias Bonfire.Rss.Filter
+  alias Bonfire.Rss.Import, as: RssImport
+  alias Bonfire.Social.Import.Subscriptions
 
   def handle_event("subscribe", %{"link" => link} = params, socket) do
     with %{} = user <- current_user_required!(socket),
          link when is_binary(link) <- String.trim(link || ""),
          true <- link != "" || {:error, l("Please paste the address of a feed")},
-         {:ok, staged} <- Import.stage_link_or_detect(link, :rss),
+         {:ok, circle_id} <- chosen_circle_id(user, params),
+         {:ok, rules} <- filter_rules(params),
+         settings <- existing_settings(user, link),
+         {:ok, staged} <-
+           Import.stage_archive(
+             :rss,
+             {:url, link},
+             [to_circles: [circle_id]] ++ Filter.stage_options(rules)
+           ),
          {:ok, _job} <-
-           Import.queue_import(user, staged, [:items], ticked_keys(params), %{}, []) do
+           Import.queue_import(
+             user,
+             staged,
+             [:items],
+             ticked_keys(params, settings),
+             preserved_fields(settings),
+             []
+           ) do
       Bonfire.UI.Common.OpenModalLive.close()
 
       {:noreply,
@@ -34,8 +52,59 @@ defmodule Bonfire.Rss.LiveHandler do
     end
   end
 
+  # The circle travels in the staged import's options, so later syncs keep the same boundary.
+  defp chosen_circle_id(user, %{"circle_id" => id}) when is_binary(id) and id != "" do
+    if id in RssImport.owned_circle_ids(user),
+      do: {:ok, id},
+      else: {:error, l("Choose one of your circles for this feed")}
+  end
+
+  defp chosen_circle_id(_user, _params), do: {:error, l("Choose a circle for this feed")}
+
+  defp filter_rules(params) do
+    %{"include" => params["filter_include"], "exclude" => params["filter_exclude"]}
+    |> Filter.parse()
+    |> case do
+      {:ok, rules} -> {:ok, rules}
+      {:error, reason} -> {:error, filter_error(reason)}
+    end
+  end
+
+  defp filter_error(:filter_too_large),
+    do: l("Each filter field can be at most 4,000 bytes")
+
+  defp filter_error(:too_many_phrases),
+    do: l("Each filter field can have at most 50 phrases")
+
+  defp filter_error(_reason), do: l("Those filter rules are not valid")
+
+  # Resubmitting the same link keeps its interval and bot authorship while replacing circle and rules.
+  defp existing_settings(user, link) do
+    case Subscriptions.get_by_link(user, link) do
+      nil ->
+        %{as_bot?: false, interval: nil}
+
+      subscription ->
+        source =
+          subscription
+          |> Subscriptions.sources()
+          |> Enum.find(&(&1["source"] == "rss"))
+
+        %{
+          as_bot?: match?(%{"as_bot" => true}, (source && source["options"]) || %{}),
+          interval: Subscriptions.data(subscription)["interval"]
+        }
+    end
+  end
+
+  defp preserved_fields(%{interval: interval}) when is_integer(interval) and interval > 0,
+    do: %{"interval" => Integer.to_string(interval)}
+
+  defp preserved_fields(_settings), do: %{}
+
   # Subscriptions always sync the feed; only bot authorship is opt-in.
-  defp ticked_keys(params) do
-    ["keep_importing"] ++ if(params["as_bot"] == "true", do: ["as_bot"], else: [])
+  defp ticked_keys(params, settings) do
+    bot? = params["as_bot"] == "true" or settings.as_bot?
+    ["keep_importing"] ++ if(bot?, do: ["as_bot"], else: [])
   end
 end

@@ -17,7 +17,6 @@ defmodule Bonfire.Rss.RuntimeConfig do
     import Config
 
     config :bonfire_rss,
-      post_into_group: System.get_env("BONFIRE_RSS_POST_INTO_GROUP") || nil,
       # Feed HTML is untrusted; only modes supported by `Bonfire.Common.Text.maybe_sane_html/2` are accepted.
       sanitise: sanitise(System.get_env("BONFIRE_RSS_SANITISE"))
 

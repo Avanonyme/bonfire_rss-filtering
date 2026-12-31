@@ -10,15 +10,18 @@ defmodule Bonfire.Rss.Import do
 
   use Bonfire.Common.Localise
   use Bonfire.Common.Repo
-  import Bonfire.Common.Utils, only: [maybe_apply: 3, maybe_apply: 4]
+  import Bonfire.Common.Utils, only: [maybe_apply: 4]
 
   alias Bonfire.Common.Config
   alias Bonfire.Common.Import
   alias Bonfire.Rss.Bot
+  alias Bonfire.Rss.Filter
 
   @op "rss_post_import"
   @hashtag "rss"
   @feed_types ["application/rss+xml", "application/atom+xml"]
+  # Keeps the persisted option atom loaded before sync resolves stage options.
+  @filter_key :filter
 
   @months %{
     "jan" => 1,
@@ -85,15 +88,29 @@ defmodule Bonfire.Rss.Import do
   end
 
   @doc """
-  Fetches the feed at `link` and stages it as one item `:items`, one job per entry.
+  Fetches the feed at `link` and stages it as one item `:items`, one job per entry. Requires a non-empty `to_circles:` option.
 
   Limitations: the feed is fetched here, so a slow feed holds up the caller for as long as it takes.
   """
   @impl true
-  def stage_link(link, _opts \\ []) when is_binary(link) do
+  def stage_link(link, opts \\ []) when is_binary(link) do
     with {:ok, url} <- feed_url(link),
+         :ok <- require_circles(opts),
          {:ok, body} <- fetch(url) do
       stage_body(body)
+    end
+  end
+
+  # Stage options are replayed on sync, so requiring a circle here catches generic-picker and legacy-subscription requests before fetching.
+  defp require_circles(opts) do
+    case List.wrap(opts[:to_circles]) do
+      [_ | _] = circle_ids ->
+        if Enum.all?(circle_ids, &(is_binary(&1) and &1 != "")),
+          do: :ok,
+          else: circle_error()
+
+      _ ->
+        circle_error()
     end
   end
 
@@ -106,31 +123,27 @@ defmodule Bonfire.Rss.Import do
   end
 
   @doc """
-  One job per staged entry, for the importer: `identifiers` are the entry's link, and each job's `n` says which staged entry it imports. `as_bot: true` in `opts` (the item's `:as_bot` option) makes each job's args carry `"as_bot" => true`, so its post is published by `Bonfire.Rss.Bot` instead of the importer.
+  One job per staged entry, for the importer: `identifiers` are the entry's link, and each job's `n` says which staged entry it imports. `as_bot: true` in `opts` (the item's `:as_bot` option) makes each job's args carry `"as_bot" => true`, so its post is published by `Bonfire.Rss.Bot` instead of the importer. The circle chosen when the feed was staged (in `stage_options`) is checked against `opts[:current_user]` and carried in each job's `"to_circles"`; without one, materializing returns an error.
 
-  Entries whose link was already imported are left out, and said so in `skipped`.
+  Entries whose link was already imported are left out, and said so in `skipped`. Include/exclude rules in `stage_options[:filter]` are applied to the remaining entries before jobs are queued; invalid rules return an error.
   """
   @impl true
-  def materialize(%{dir: dir}, keys, opts) do
+  def materialize(%{dir: dir} = staged, keys, opts) do
     if :items in keys do
-      index = read_index(dir)
-      imported_urls = already_imported(index)
-      {imported, entries} = Enum.split_with(index, &MapSet.member?(imported_urls, &1[:url]))
-      as_bot? = opts[:as_bot] == true
+      with {:ok, circle_ids} <- circles(staged, opts[:current_user]),
+           {:ok, rules} <- filter_rules(staged) do
+        index = read_index(dir)
+        imported_urls = already_imported(index)
+        {imported, entries} = Enum.split_with(index, &MapSet.member?(imported_urls, &1[:url]))
+        as_bot? = opts[:as_bot] == true
 
-      {:ok,
-       %{
-         jobs:
-           for entry <- entries do
-             %{
-               key: :items,
-               op: @op,
-               identifiers: [entry[:url] || entry[:title] || "item #{entry.n}"],
-               args: job_args(dir, entry.n, as_bot?)
-             }
-           end,
-         skipped: already_lines(length(imported))
-       }}
+        {jobs, excluded, not_included} =
+          materialized_entries(dir, entries, rules, as_bot?, circle_ids)
+
+        skipped = already_lines(length(imported)) ++ filter_skip_lines(excluded, not_included)
+
+        {:ok, %{jobs: jobs, skipped: skipped}}
+      end
     else
       {:ok, %{jobs: []}}
     end
@@ -139,7 +152,7 @@ defmodule Bonfire.Rss.Import do
   @doc """
   Publishes one staged entry as a post of the importer (`opts[:current_user]`) — or of `Bonfire.Rss.Bot` when the job's args carry `"as_bot" => true` (the item's `:as_bot` option) — with `Bonfire.Posts.publish_imported/3`: backdated to the entry's date, its link kept as where it came from and linked at the end of the body, and `#rss` ending its body so the post is tagged `#rss`.
 
-  Options (from the extension's config): `:sanitise` (see `Bonfire.Common.Text.maybe_sane_html/2`, here `:imported` unless configured) and `:post_into_group` (a group's id; the importer is made a member and allowed to post there, and the post is placed in the group with the group's own boundary).
+  Options (from the extension's config): `:sanitise` (see `Bonfire.Common.Text.maybe_sane_html/2`, here `:imported` unless configured).
   """
   @impl true
   def perform_import(@op, identifier, opts) do
@@ -148,6 +161,7 @@ defmodule Bonfire.Rss.Import do
 
     with true <- Import.staged_dir?(dir) || {:error, :not_a_staged_dir},
          n when is_integer(n) <- args["n"] || {:error, :no_item},
+         {:ok, circle_ids} <- circles_from_args(args),
          {:ok, binary} <- File.read(item_path(dir, n)),
          {:ok, author} <- author_for(args, opts) do
       entry = :erlang.binary_to_term(binary, [:safe])
@@ -162,7 +176,7 @@ defmodule Bonfire.Rss.Import do
           canonical_url: entry[:url],
           uploaded_media: []
         },
-        publish_opts(author)
+        publish_opts(args, circle_ids, opts[:current_user])
       )
       |> case do
         {:ok, post} -> {:ok, post}
@@ -183,8 +197,133 @@ defmodule Bonfire.Rss.Import do
 
   defp author_for(_args, opts), do: {:ok, opts[:current_user]}
 
-  defp job_args(dir, n, true), do: %{"dir" => dir, "n" => n, "as_bot" => true}
-  defp job_args(dir, n, _), do: %{"dir" => dir, "n" => n}
+  defp job_args(dir, n, true, circle_ids),
+    do: %{"dir" => dir, "n" => n, "as_bot" => true, "to_circles" => circle_ids}
+
+  defp job_args(dir, n, _, circle_ids),
+    do: %{"dir" => dir, "n" => n, "to_circles" => circle_ids}
+
+  defp circles(staged, %{id: _} = user) do
+    circle_ids =
+      staged
+      |> import_options()
+      |> stage_circles()
+
+    owned = owned_circle_ids(user)
+
+    if circle_ids != [] and Enum.all?(circle_ids, &(&1 in owned)),
+      do: {:ok, circle_ids},
+      else: circle_error()
+  end
+
+  defp circles(_staged, _user), do: circle_error()
+
+  defp stage_circles(options) when is_map(options) do
+    (options[:to_circles] || options["to_circles"])
+    |> List.wrap()
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  defp stage_circles(_options), do: []
+
+  @doc "The IDs of `user`'s own custom circles, which an RSS import may be addressed to."
+  def owned_circle_ids(user) do
+    user
+    |> Bonfire.Boundaries.Circles.list_my_for_sidebar(exclude_built_ins: true)
+    |> Enum.map(& &1.id)
+  end
+
+  defp circles_from_args(%{"to_circles" => ids}) when is_list(ids) do
+    case ids |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq() do
+      [] -> circle_error()
+      circle_ids -> {:ok, circle_ids}
+    end
+  end
+
+  defp circles_from_args(_args), do: circle_error()
+
+  defp circle_error, do: error(l("Choose one of your circles for this feed"))
+
+  defp import_options(staged), do: staged[:stage_options] || staged["stage_options"] || %{}
+
+  defp filter_rules(staged) do
+    options = import_options(staged)
+    Filter.parse(options[@filter_key] || options["filter"])
+  end
+
+  defp materialized_entries(dir, entries, %{include: [], exclude: []}, as_bot?, circle_ids) do
+    {Enum.map(entries, &entry_job(dir, &1, as_bot?, circle_ids)), 0, 0}
+  end
+
+  defp materialized_entries(dir, entries, rules, as_bot?, circle_ids) do
+    {jobs, excluded, not_included} =
+      Enum.reduce(entries, {[], 0, 0}, fn entry, {jobs, excluded, not_included} ->
+        case Filter.decision(rules, read_item(dir, entry.n)) do
+          :import ->
+            {[entry_job(dir, entry, as_bot?, circle_ids) | jobs], excluded, not_included}
+
+          {:skip, :excluded} ->
+            {jobs, excluded + 1, not_included}
+
+          {:skip, :not_included} ->
+            {jobs, excluded, not_included + 1}
+        end
+      end)
+
+    {Enum.reverse(jobs), excluded, not_included}
+  end
+
+  defp entry_job(dir, entry, as_bot?, circle_ids) do
+    %{
+      key: :items,
+      op: @op,
+      identifiers: [entry[:url] || entry[:title] || "item #{entry.n}"],
+      args: job_args(dir, entry.n, as_bot?, circle_ids)
+    }
+  end
+
+  defp read_item(dir, n) do
+    case File.read(item_path(dir, n)) do
+      {:ok, binary} -> :erlang.binary_to_term(binary, [:safe])
+      _ -> %{}
+    end
+  end
+
+  defp filter_skip_lines(excluded, not_included) do
+    [excluded_line(excluded), not_included_line(not_included)]
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp excluded_line(0), do: nil
+
+  defp excluded_line(count) do
+    %{
+      key: l("Feed items"),
+      reason:
+        lp(
+          "%{count} entry skipped by exclude rules",
+          "%{count} entries skipped by exclude rules",
+          count,
+          count: count
+        )
+    }
+  end
+
+  defp not_included_line(0), do: nil
+
+  defp not_included_line(count) do
+    %{
+      key: l("Feed items"),
+      reason:
+        lp(
+          "%{count} entry did not match include rules",
+          "%{count} entries did not match include rules",
+          count,
+          count: count
+        )
+    }
+  end
 
   defp stage_body(body) do
     with {:ok, feed} <- parse(body),
@@ -499,47 +638,22 @@ defmodule Bonfire.Rss.Import do
 
   defp source_link(_), do: nil
 
-  defp publish_opts(author) do
-    context = group_context()
-
-    context_opts =
-      case context do
-        nil ->
-          []
-
-        context ->
-          maybe_apply(Bonfire.Classify.Routing, :ensure_author_can_post, [author, context, nil])
-
-          boundary =
-            maybe_apply(Bonfire.Classify.Routing, :default_boundary, [context],
-              fallback_return: "public"
-            )
-
-          place_opts =
-            List.wrap(
-              maybe_apply(Bonfire.Classify.Routing, :publish_opts, [context], fallback_return: [])
-            )
-
-          Keyword.put([boundary: boundary] ++ place_opts, :boundary, boundary)
-      end
-
-    Keyword.put(context_opts, :sanitise, sanitise())
+  defp publish_opts(args, circle_ids, user) do
+    [
+      sanitise: sanitise(),
+      boundary: "private",
+      to_circles: recipients(args, circle_ids, user)
+    ]
   end
 
-  defp group_context do
-    case Config.get([:bonfire_rss, :post_into_group], nil) do
-      group_id when is_binary(group_id) and group_id != "" ->
-        case maybe_apply(Bonfire.Classify.Routing, :resolve_context, [group_id, nil],
-               fallback_return: {:no_context, nil}
-             ) do
-          {:no_context, _} -> nil
-          {_kind, context} -> context
-        end
-
-      _ ->
-        nil
-    end
+  # Imports are circle-only; when the bot is the author, the subscriber needs an explicit grant to see them.
+  defp recipients(%{"as_bot" => true}, circle_ids, %{id: owner_id}) when is_binary(owner_id) do
+    Enum.uniq([{owner_id, "participate"} | circle_recipients(circle_ids)])
   end
+
+  defp recipients(_args, circle_ids, _user), do: circle_recipients(circle_ids)
+
+  defp circle_recipients(circle_ids), do: Enum.map(circle_ids, &{&1, "participate"})
 
   defp sanitise do
     case Config.get([:bonfire_rss, :sanitise], :imported) do

@@ -6,6 +6,8 @@ defmodule Bonfire.Rss.ImportTest do
 
   import Bonfire.UI.Common.Testing.Helpers
 
+  alias Bonfire.Boundaries
+  alias Bonfire.Boundaries.Circles
   alias Bonfire.Common.Import
   alias Bonfire.Common.Repo
   alias Bonfire.Data.Identity.Named
@@ -41,10 +43,15 @@ defmodule Bonfire.Rss.ImportTest do
     end)
   end
 
-  defp staged!(path) do
+  defp staged!(path, stage_options \\ %{}) do
     assert {:ok, staged} = RssImport.stage(path)
     on_exit(fn -> File.rm_rf(staged.dir) end)
-    staged
+    if stage_options == %{}, do: staged, else: Map.put(staged, :stage_options, stage_options)
+  end
+
+  defp circle!(user) do
+    assert {:ok, circle} = Circles.create(user, %{named: %{name: "Feed readers"}})
+    circle
   end
 
   defp read_term(dir, name) do
@@ -144,6 +151,11 @@ defmodule Bonfire.Rss.ImportTest do
       assert {:error, message} = RssImport.stage_link("not a link")
       assert message =~ "not a link to an RSS or Atom feed"
     end
+
+    test "staging a link requires a circle" do
+      assert {:error, message} = RssImport.stage_link(@link)
+      assert message =~ "circle"
+    end
   end
 
   describe "claiming a pasted link" do
@@ -178,34 +190,132 @@ defmodule Bonfire.Rss.ImportTest do
 
   describe "materializing a staged feed" do
     test "one job is made per entry, named by the entry's link" do
-      staged = staged!(@rss_path)
+      me = fake_user!()
+      circle = circle!(me)
+      staged = staged!(@rss_path, %{to_circles: [circle.id]})
 
-      assert {:ok, %{jobs: jobs, skipped: []}} = RssImport.materialize(staged, [:items], [])
+      assert {:ok, %{jobs: jobs, skipped: []}} =
+               RssImport.materialize(staged, [:items], current_user: me)
 
       assert Enum.all?(jobs, &(&1.op == "rss_post_import"))
       assert Enum.all?(jobs, &(&1.key == :items))
       assert Enum.map(jobs, & &1.identifiers) == Enum.map(@entry_urls, &[&1])
       assert Enum.map(jobs, & &1.args["n"]) == [1, 2, 3]
       assert Enum.all?(jobs, &(&1.args["dir"] == staged.dir))
+      assert Enum.all?(jobs, &(&1.args["to_circles"] == [circle.id]))
       refute Enum.any?(jobs, &Map.has_key?(&1.args, "as_bot"))
     end
 
+    test "include and exclude rules skip entries before jobs and report counts" do
+      me = fake_user!()
+      circle = circle!(me)
+
+      staged =
+        staged!(@rss_path, %{
+          to_circles: [circle.id],
+          filter: %{"include" => "dependencies", "exclude" => "email"}
+        })
+
+      assert {:ok, %{jobs: jobs, skipped: skipped}} =
+               RssImport.materialize(staged, [:items], current_user: me)
+
+      assert Enum.map(jobs, & &1.identifiers) == [
+               ["https://blog.example.local/script-dependencies"]
+             ]
+
+      assert Enum.any?(skipped, &(&1.reason =~ "1 entry skipped by exclude rules"))
+      assert Enum.any?(skipped, &(&1.reason =~ "1 entry did not match include rules"))
+    end
+
+    test "without a filter, materializing uses the index without reading item files" do
+      me = fake_user!()
+      circle = circle!(me)
+      staged = staged!(@rss_path, %{to_circles: [circle.id]})
+      File.rm_rf!(Path.join(staged.dir, "items"))
+
+      assert {:ok, %{jobs: jobs}} = RssImport.materialize(staged, [:items], current_user: me)
+      assert length(jobs) == 3
+    end
+
+    test "string-keyed stage options carry the circle and filter" do
+      me = fake_user!()
+      circle = circle!(me)
+
+      staged =
+        staged!(@rss_path)
+        |> Map.put("stage_options", %{
+          "to_circles" => [circle.id],
+          "filter" => %{"include" => ["email"], "exclude" => []}
+        })
+
+      assert {:ok, %{jobs: jobs}} = RssImport.materialize(staged, [:items], current_user: me)
+
+      assert Enum.map(jobs, & &1.identifiers) == [
+               ["https://blog.example.local/email-dependencies"]
+             ]
+    end
+
+    test "invalid filter rules are refused" do
+      me = fake_user!()
+      circle = circle!(me)
+
+      staged = staged!(@rss_path, %{to_circles: [circle.id], filter: %{"include" => 123}})
+      assert {:error, :invalid_filter} = RssImport.materialize(staged, [:items], current_user: me)
+    end
+
+    test "a feed without one of the importer's circles is refused" do
+      me = fake_user!()
+      other = fake_user!()
+      my_circle = circle!(me)
+      other_circle = circle!(other)
+
+      assert {:error, message} =
+               RssImport.materialize(staged!(@rss_path), [:items], current_user: me)
+
+      assert message =~ "circle"
+
+      staged_foreign = staged!(@rss_path, %{to_circles: [other_circle.id]})
+
+      assert {:error, message} =
+               RssImport.materialize(staged_foreign, [:items], current_user: me)
+
+      assert message =~ "circle"
+
+      staged_mixed = staged!(@rss_path, %{to_circles: [my_circle.id, other_circle.id]})
+
+      assert {:error, message} = RssImport.materialize(staged_mixed, [:items], current_user: me)
+      assert message =~ "circle"
+
+      staged_owned = staged!(@rss_path, %{to_circles: [my_circle.id]})
+      assert {:error, message} = RssImport.materialize(staged_owned, [:items], [])
+      assert message =~ "circle"
+    end
+
     test "the item offers to publish as a bot, and ticking it makes each job say so" do
-      staged = staged!(@rss_path)
+      me = fake_user!()
+      circle = circle!(me)
+      staged = staged!(@rss_path, %{to_circles: [circle.id]})
 
       assert [%{options: [%{key: :as_bot, default: false}]}] = staged.items
 
-      assert {:ok, %{jobs: jobs}} = RssImport.materialize(staged, [:items], as_bot: true)
+      assert {:ok, %{jobs: jobs}} =
+               RssImport.materialize(staged, [:items], as_bot: true, current_user: me)
+
       assert Enum.all?(jobs, &(&1.args["as_bot"] == true))
+      assert Enum.all?(jobs, &(&1.args["to_circles"] == [circle.id]))
     end
   end
 
   describe "importing a feed kept from its link" do
-    test "its entries are published as #rss posts, and the link is kept as the person's subscription" do
+    test "its entries are published as #rss posts to the chosen circle, and the link is kept as the person's subscription" do
       serve(File.read!(@rss_path), "application/rss+xml")
       me = fake_user!()
+      reader = fake_user!()
+      outsider = fake_user!()
+      circle = circle!(me)
+      {:ok, _} = Circles.add_to_circles(reader, circle, skip_boundary_check: true)
 
-      assert {:ok, staged} = Import.stage_link_or_detect(@link, :rss)
+      assert {:ok, staged} = Import.stage_link_or_detect(@link, :rss, to_circles: [circle.id])
       on_exit(fn -> File.rm_rf(staged.dir) end)
 
       assert {:ok, _job} = Import.queue_import(me, staged, [:items], ["keep_importing"])
@@ -219,9 +329,17 @@ defmodule Bonfire.Rss.ImportTest do
       assert data["keys"] == ["items"]
       assert data["interval"] == 1440
 
+      assert [%{"stage_options" => %{"to_circles" => [circle_id]}}] = Subscriptions.sources(sub)
+      assert circle_id == circle.id
+
       # Canonical URLs preserve each entry's provenance and prevent duplicate imports.
       posts = Peered.list_by_canonical_uris(@entry_urls)
       assert Enum.map(posts, & &1.canonical_uri) |> Enum.sort() == Enum.sort(@entry_urls)
+
+      # The circle recipient can read the posts; everyone else cannot.
+      assert Enum.all?(posts, &Boundaries.can?(reader, :read, &1.id))
+      refute Enum.any?(posts, &Boundaries.can?(outsider, :read, &1.id))
+      refute Boundaries.can?(:guest, :read, hd(posts).id)
 
       first =
         Enum.find(posts, &(&1.canonical_uri == "https://blog.example.local/script-dependencies"))
@@ -251,20 +369,26 @@ defmodule Bonfire.Rss.ImportTest do
       assert length(edges) == 3
 
       # staging the same feed again leaves out what came in the first time
-      assert {:ok, staged_again} = Import.stage_link_or_detect(@link, :rss)
+      assert {:ok, staged_again} =
+               Import.stage_link_or_detect(@link, :rss, to_circles: [circle.id])
+
       on_exit(fn -> File.rm_rf(staged_again.dir) end)
 
       assert {:ok, %{jobs: [], skipped: [%{reason: reason}]}} =
-               RssImport.materialize(staged_again, [:items], [])
+               RssImport.materialize(staged_again, [:items], current_user: me)
 
       assert reason =~ "3"
     end
 
-    test "with the :as_bot option ticked, its entries are published by the RSS bot, and the choice is kept" do
+    test "with the :as_bot option ticked, its entries are published by the RSS bot to the chosen circle, and the choice is kept" do
       serve(File.read!(@rss_path), "application/rss+xml")
       me = fake_user!()
+      reader = fake_user!()
+      outsider = fake_user!()
+      circle = circle!(me)
+      {:ok, _} = Circles.add_to_circles(reader, circle, skip_boundary_check: true)
 
-      assert {:ok, staged} = Import.stage_link_or_detect(@link, :rss)
+      assert {:ok, staged} = Import.stage_link_or_detect(@link, :rss, to_circles: [circle.id])
       on_exit(fn -> File.rm_rf(staged.dir) end)
 
       assert {:ok, _job} = Import.queue_import(me, staged, [:items], ["keep_importing", "as_bot"])
@@ -273,9 +397,18 @@ defmodule Bonfire.Rss.ImportTest do
       assert bot = Bot.user()
       assert bot.id != me.id
 
-      # Persisting authorship keeps later syncs consistent with the initial import.
+      # Persisting authorship and the circle keeps later syncs consistent with the initial import.
       sub = Subscriptions.get_by_link(me, @link)
-      assert [%{"source" => "rss", "options" => %{"as_bot" => true}}] = Subscriptions.sources(sub)
+
+      assert [
+               %{
+                 "source" => "rss",
+                 "options" => %{"as_bot" => true},
+                 "stage_options" => %{"to_circles" => [circle_id]}
+               }
+             ] = Subscriptions.sources(sub)
+
+      assert circle_id == circle.id
 
       posts = Peered.list_by_canonical_uris(@entry_urls)
       assert length(posts) == 3
@@ -287,7 +420,153 @@ defmodule Bonfire.Rss.ImportTest do
 
       assert Enum.uniq(authors) == [bot.id]
 
+      # The bot is the author, so the subscriber also receives an explicit grant.
+      assert Enum.all?(posts, &Boundaries.can?(me, :read, &1.id))
+      assert Enum.all?(posts, &Boundaries.can?(reader, :read, &1.id))
+      refute Enum.any?(posts, &Boundaries.can?(outsider, :read, &1.id))
       assert count_tagged_rss() == 3
+    end
+
+    test "a later sync still publishes to the saved circle" do
+      serve(File.read!(@rss_path), "application/rss+xml")
+      me = fake_user!()
+      reader = fake_user!()
+      outsider = fake_user!()
+      circle = circle!(me)
+      {:ok, _} = Circles.add_to_circles(reader, circle, skip_boundary_check: true)
+
+      assert {:ok, staged} = Import.stage_link_or_detect(@link, :rss, to_circles: [circle.id])
+      on_exit(fn -> File.rm_rf(staged.dir) end)
+
+      assert {:ok, _job} = Import.queue_import(me, staged, [:items], ["keep_importing"])
+      assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+      assert sub = Subscriptions.get_by_link(me, @link)
+
+      new_item = """
+      <item>
+        <title>After a sync</title>
+        <link>https://blog.example.local/after-sync</link>
+        <guid isPermaLink="true">https://blog.example.local/after-sync</guid>
+        <description><![CDATA[<p>New after sync</p>]]></description>
+        <pubDate>Thu, 18 Jan 2024 09:30:00 +0000</pubDate>
+      </item>
+      """
+
+      feed = String.replace(File.read!(@rss_path), "</channel>", new_item <> "\n  </channel>")
+      serve(feed, "application/rss+xml")
+
+      assert {:ok, synced} = Subscriptions.sync(sub)
+      on_exit(fn -> File.rm_rf(synced.dir) end)
+      assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+
+      assert [post] = Peered.list_by_canonical_uris(["https://blog.example.local/after-sync"])
+      assert Boundaries.can?(reader, :read, post.id)
+      refute Boundaries.can?(outsider, :read, post.id)
+    end
+
+    test "a subscription saved without a circle fails at sync and imports nothing" do
+      serve(File.read!(@rss_path), "application/rss+xml")
+      me = fake_user!()
+
+      assert {:ok, sub} =
+               Subscriptions.subscribe(me, %{
+                 link: @link,
+                 source: :rss,
+                 keys: [:items],
+                 options: %{as_bot: false}
+               })
+
+      assert {:error, message} = Subscriptions.sync(sub)
+      assert message =~ "circle"
+      assert Peered.list_by_canonical_uris(@entry_urls) == []
+    end
+
+    test "filtering rules persist and are reused on resubmission" do
+      serve(File.read!(@rss_path), "application/rss+xml")
+      me = fake_user!()
+      circle = circle!(me)
+
+      assert {:ok, staged} =
+               Import.stage_link_or_detect(@link, :rss,
+                 to_circles: [circle.id],
+                 filter: %{"include" => ["Script"], "exclude" => []}
+               )
+
+      on_exit(fn -> File.rm_rf(staged.dir) end)
+      assert {:ok, _job} = Import.queue_import(me, staged, [:items], ["keep_importing"])
+      assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+
+      assert [%{canonical_uri: "https://blog.example.local/script-dependencies"}] =
+               Peered.list_by_canonical_uris(@entry_urls)
+
+      sub = Subscriptions.get_by_link(me, @link)
+
+      assert [%{"stage_options" => %{"filter" => %{"include" => ["Script"]}}}] =
+               Subscriptions.sources(sub)
+
+      assert {:ok, restaged} =
+               Import.stage_link_or_detect(@link, :rss,
+                 to_circles: [circle.id],
+                 filter: %{"include" => ["Email"], "exclude" => []}
+               )
+
+      on_exit(fn -> File.rm_rf(restaged.dir) end)
+      assert {:ok, _job} = Import.queue_import(me, restaged, [:items], ["keep_importing"])
+      assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+
+      assert Peered.list_by_canonical_uris(@entry_urls)
+             |> Enum.map(& &1.canonical_uri)
+             |> Enum.sort() ==
+               [
+                 "https://blog.example.local/email-dependencies",
+                 "https://blog.example.local/script-dependencies"
+               ]
+
+      assert [%{"stage_options" => %{"filter" => %{"include" => ["Email"]}}}] =
+               Subscriptions.sources(Subscriptions.get_by_link(me, @link))
+    end
+
+    test "a filter matching no entries creates no posts but keeps the subscription" do
+      serve(File.read!(@rss_path), "application/rss+xml")
+      me = fake_user!()
+      circle = circle!(me)
+
+      assert {:ok, staged} =
+               Import.stage_link_or_detect(@link, :rss,
+                 to_circles: [circle.id],
+                 filter: %{"include" => ["nothing matches this"], "exclude" => []}
+               )
+
+      on_exit(fn -> File.rm_rf(staged.dir) end)
+      assert {:ok, _job} = Import.queue_import(me, staged, [:items], ["keep_importing"])
+      assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+      assert Peered.list_by_canonical_uris(@entry_urls) == []
+
+      assert [%{"stage_options" => %{"filter" => %{"include" => ["nothing matches this"]}}}] =
+               Subscriptions.sources(Subscriptions.get_by_link(me, @link))
+    end
+
+    test "invalid persisted filter rules fail closed on sync" do
+      serve(File.read!(@rss_path), "application/rss+xml")
+      me = fake_user!()
+      circle = circle!(me)
+
+      assert {:ok, sub} =
+               Subscriptions.subscribe(me, %{
+                 link: @link,
+                 source: :rss,
+                 keys: [:items],
+                 options: %{as_bot: false},
+                 stage_options: %{
+                   "to_circles" => [circle.id],
+                   "filter" => %{"include" => 123}
+                 }
+               })
+
+      assert {:ok, synced} = Subscriptions.sync(sub)
+      on_exit(fn -> File.rm_rf(synced.dir) end)
+      assert Peered.list_by_canonical_uris(@entry_urls) == []
+      assert Subscriptions.get_by_link(me, @link)
     end
   end
 end
