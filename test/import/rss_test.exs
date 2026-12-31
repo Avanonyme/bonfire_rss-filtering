@@ -174,6 +174,41 @@ defmodule Bonfire.Rss.ImportTest do
       assert message =~ "not a link to an RSS or Atom feed"
     end
 
+    test "preview can fetch missing authors from article page metadata" do
+      article =
+        ~s(<html><head><script type="application/ld+json">{"@type":"NewsArticle","author":[{"@type":"Person","name":"Jane Doe"}]}</script></head><body></body></html>)
+
+      Tesla.Mock.mock(fn
+        %{url: @link} ->
+          %Tesla.Env{
+            status: 200,
+            headers: [{"content-type", "application/rss+xml"}],
+            body: File.read!(@rss_path)
+          }
+
+        %{url: "https://blog.example.local/email-dependencies"} ->
+          %Tesla.Env{status: 200, headers: [{"content-type", "text/html"}], body: article}
+
+        _ ->
+          %Tesla.Env{status: 404, body: ""}
+      end)
+
+      assert {:ok, preview} = RssImport.preview(@link)
+      enriched = RssImport.add_authors(preview)
+
+      assert Enum.find(
+               enriched.entries,
+               &(&1.url == "https://blog.example.local/email-dependencies")
+             ).author ==
+               "Jane Doe"
+
+      assert Enum.find(
+               enriched.entries,
+               &(&1.url == "https://blog.example.local/script-dependencies")
+             ).author ==
+               "Jo Writer"
+    end
+
     test "staging a link requires a circle" do
       assert {:error, message} = RssImport.stage_link(@link)
       assert message =~ "circle"

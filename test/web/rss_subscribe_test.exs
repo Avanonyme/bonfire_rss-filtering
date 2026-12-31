@@ -306,6 +306,7 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     assert html =~ "3 items imported"
     refute html =~ "0 items imported"
     assert has_element?(view2, "[data-role=rss_feed] button[aria-label='Edit feed']")
+    assert html =~ "Fetch authors"
 
     preview_button =
       view2
@@ -315,6 +316,7 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     preview_html = render(view2)
     assert preview_html =~ "Script Dependencies"
     assert preview_html =~ "Technology"
+    assert preview_html =~ "+ Category rule"
     assert preview_html =~ ~s(data-rule-builder="rss-edit-rules-#{sub.id}")
 
     sync_button = element(view2, "button[phx-click='sync'][phx-value-id='#{sub.id}']")

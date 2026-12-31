@@ -34,6 +34,32 @@ defmodule Bonfire.Rss.Web.RssFeedPreviewButtonLive do
     end
   end
 
+  def handle_event("fetch_authors", %{"id" => id}, socket) when is_binary(id) do
+    with %{id: _} = user <- current_user(socket),
+         %{} = subscription <- Feeds.get(user, id) do
+      preview = socket.assigns.preview || preview_state(Feeds.preview(subscription))
+      {:noreply, assign(socket, :preview, enrich_authors(preview))}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("fetch_authors", params, socket) do
+    link = params |> Map.get("link", "") |> to_string() |> String.trim()
+
+    preview =
+      with %{id: _} <- current_user(socket),
+           true <- link != "" || {:error, l("Paste the feed address first.")},
+           {:ok, result} <- Bonfire.Rss.Import.preview(link) do
+        preview_state({:ok, Bonfire.Rss.Import.add_authors(result)})
+      else
+        {:error, message} -> preview_state({:error, message})
+        _ -> preview_state({:error, l("Could not fetch that feed")})
+      end
+
+    {:noreply, assign(socket, :preview, preview)}
+  end
+
   def handle_event("preview", params, socket) do
     link = params |> Map.get("link", "") |> to_string() |> String.trim()
 
@@ -82,4 +108,9 @@ defmodule Bonfire.Rss.Web.RssFeedPreviewButtonLive do
   end
 
   defp preview_state(_), do: %{title: nil, entries: [], error: l("Could not fetch that feed")}
+
+  defp enrich_authors(%{error: nil, entries: entries} = preview) when is_list(entries),
+    do: Bonfire.Rss.Import.add_authors(preview)
+
+  defp enrich_authors(preview), do: preview
 end

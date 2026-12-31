@@ -43,18 +43,32 @@
         >
           {l("+ Author rule")}
         </button>
-        <button
-          :for={category <- e(entry, :categories, [])}
-          type="button"
-          class="btn btn-xs btn-soft"
-          data-rule-builder={@rule_builder}
-          data-action="skip"
-          data-field="category"
-          data-value={category}
-          x-on:click={"$dispatch('add-rss-rule', { target: $el.dataset.ruleBuilder, rule: { action: $el.dataset.action, field: $el.dataset.field, value: $el.dataset.value } })"}
-        >
-          {l("+ Category: %{name}", name: category)}
-        </button>
+        {#if e(entry, :categories, []) == []}
+          <button
+            type="button"
+            class="btn btn-xs btn-soft"
+            data-rule-builder={@rule_builder}
+            data-action="skip"
+            data-field="category"
+            data-value=""
+            x-on:click={"$dispatch('add-rss-rule', { target: $el.dataset.ruleBuilder, rule: { action: $el.dataset.action, field: $el.dataset.field, value: $el.dataset.value } })"}
+          >
+            {l("+ Category rule")}
+          </button>
+        {#else}
+          <button
+            :for={category <- e(entry, :categories, [])}
+            type="button"
+            class="btn btn-xs btn-soft"
+            data-rule-builder={@rule_builder}
+            data-action="skip"
+            data-field="category"
+            data-value={category}
+            x-on:click={"$dispatch('add-rss-rule', { target: $el.dataset.ruleBuilder, rule: { action: $el.dataset.action, field: $el.dataset.field, value: $el.dataset.value } })"}
+          >
+            {l("+ Category: %{name}", name: category)}
+          </button>
+        {/if}
       </div>
     </div>
   {/if}

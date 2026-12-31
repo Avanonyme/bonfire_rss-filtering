@@ -13,6 +13,15 @@
       <button
         type="button"
         class="btn btn-sm btn-soft"
+        phx-click="fetch_authors"
+        phx-target={@myself}
+        phx-value-id={@feed_id}
+      >
+        {l("Fetch authors")}
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-soft"
         phx-click="sync"
         phx-target={@myself}
         phx-value-id={@feed_id}
@@ -28,6 +37,15 @@
         x-bind:phx-value-link="link"
       >
         {l("Fetch recent titles")}
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-soft"
+        phx-click="fetch_authors"
+        phx-target={@myself}
+        x-bind:phx-value-link="link"
+      >
+        {l("Fetch authors")}
       </button>
     {/if}
   </div>

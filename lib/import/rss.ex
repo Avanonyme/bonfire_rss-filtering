@@ -143,6 +143,112 @@ defmodule Bonfire.Rss.Import do
   end
 
   @doc """
+  Fetches article pages for preview entries missing an author and extracts the author name from page metadata.
+  """
+  def add_authors(%{entries: entries} = preview) when is_list(entries) do
+    enriched =
+      entries
+      |> Task.async_stream(&author_for_preview_entry/1,
+        max_concurrency: 4,
+        timeout: 10_000,
+        on_timeout: :kill_task
+      )
+      |> Enum.zip(entries)
+      |> Enum.map(fn
+        {{:ok, %{} = entry}, _original} -> entry
+        {_, original} -> original
+      end)
+
+    Map.put(preview, :entries, enriched)
+  end
+
+  defp author_for_preview_entry(%{author: author} = entry)
+       when is_binary(author) and author != "",
+       do: entry
+
+  defp author_for_preview_entry(%{url: url} = entry) when is_binary(url) do
+    case article_author(url) do
+      nil -> entry
+      author -> Map.put(entry, :author, author)
+    end
+  end
+
+  defp author_for_preview_entry(entry), do: entry
+
+  defp article_author(url) do
+    with {:ok, %{status: 200, body: body}} when is_binary(body) <-
+           Bonfire.Common.HTTP.get(
+             url,
+             [{"accept", "text/html"}, {"user-agent", "Bonfire"}],
+             follow_redirects: 5,
+             max_body_bytes: 2_000_000,
+             adapter: [recv_timeout: 5_000, connect_timeout: 3_000]
+           ),
+         {:ok, doc} <- Floki.parse_document(body) do
+      json_ld_author(doc) || meta_author(doc)
+    else
+      _ -> nil
+    end
+  end
+
+  defp json_ld_author(doc) do
+    doc
+    |> Floki.find("script[type='application/ld+json']")
+    |> Enum.find_value(fn script ->
+      with text when is_binary(text) <- Floki.text(script, js: true),
+           {:ok, data} <- Jason.decode(text) do
+        author_from_json(data)
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  defp author_from_json(data) when is_list(data), do: Enum.find_value(data, &author_from_json/1)
+
+  defp author_from_json(%{"@graph" => graph}) when is_list(graph),
+    do: Enum.find_value(graph, &author_from_json/1)
+
+  defp author_from_json(%{"author" => author} = data) do
+    if article_json?(data), do: author_name(author)
+  end
+
+  defp author_from_json(_), do: nil
+
+  defp article_json?(%{"@type" => type}) do
+    type in ["NewsArticle", "Article", "Reportage", "BlogPosting", "WebPage"] or
+      (is_list(type) and Enum.any?(type, &(&1 in ["NewsArticle", "Article", "BlogPosting"])))
+  end
+
+  defp article_json?(%{"headline" => headline}) when is_binary(headline), do: true
+  defp article_json?(_), do: false
+
+  defp author_name(author) when is_binary(author), do: non_empty_author(author)
+  defp author_name(%{"name" => name}) when is_binary(name), do: non_empty_author(name)
+  defp author_name(list) when is_list(list), do: Enum.find_value(list, &author_name/1)
+  defp author_name(_), do: nil
+
+  defp non_empty_author(author) do
+    case String.trim(author) do
+      "" -> nil
+      value -> if URI.parse(value).scheme in ["http", "https"], do: nil, else: value
+    end
+  end
+
+  defp meta_author(doc) do
+    doc
+    |> Floki.find("meta")
+    |> Enum.find_value(fn tag ->
+      names =
+        Floki.attribute(tag, "name") ++
+          Floki.attribute(tag, "property") ++ Floki.attribute(tag, "itemprop")
+
+      if Enum.any?(names, &(&1 in ["author", "article:author", "og:article:author"])),
+        do: tag |> Floki.attribute("content") |> List.first() |> author_name()
+    end)
+  end
+
+  @doc """
   Parses the feed file at `path` and stages it as `stage_link/2` does.
   """
   @impl true
