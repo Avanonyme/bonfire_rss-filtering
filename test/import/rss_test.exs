@@ -15,6 +15,7 @@ defmodule Bonfire.Rss.ImportTest do
   alias Bonfire.Data.Social.PostContent
   alias Bonfire.Federate.ActivityPub.Peered
   alias Bonfire.Rss.Bot
+  alias Bonfire.Rss.Feeds
   alias Bonfire.Rss.Import, as: RssImport
   alias Bonfire.Social.Import.Subscriptions
   alias Bonfire.Tag.Tagged
@@ -364,6 +365,9 @@ defmodule Bonfire.Rss.ImportTest do
 
       assert [%{"stage_options" => %{"to_circles" => [circle_id]}}] = Subscriptions.sources(sub)
       assert circle_id == circle.id
+      assert is_binary(data["last_fetched"])
+      assert Subscriptions.imported_count(sub) == 3
+      assert [%{count: 3, link: @link, circle_id: circle_id}] = Feeds.list(me)
 
       # Canonical URLs preserve each entry's provenance and prevent duplicate imports.
       posts = Peered.list_by_canonical_uris(@entry_urls)
@@ -442,6 +446,8 @@ defmodule Bonfire.Rss.ImportTest do
              ] = Subscriptions.sources(sub)
 
       assert circle_id == circle.id
+      assert is_binary(Subscriptions.data(sub)["last_fetched"])
+      assert [%{count: 3, as_bot?: true, circle_id: circle_id}] = Feeds.list(me)
 
       posts = Peered.list_by_canonical_uris(@entry_urls)
       assert length(posts) == 3

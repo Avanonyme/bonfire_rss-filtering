@@ -1,125 +1,164 @@
-<Bonfire.UI.Common.OpenModalLive
-  id={@id || ComponentID.new(Bonfire.UI.Common.OpenModalLive, @id, __MODULE__)}
-  title_text={@label}
-  form_opts={%{"phx-submit" => "Bonfire.Rss:subscribe"}}
-  open_btn_wrapper_class="!w-auto tooltip tooltip-left btn btn-ghost btn-square btn-sm shrink-0 p-0 [@media(pointer:coarse)]:size-11"
-  open_btn_opts={%{"data-tip" => @label, "aria-label" => @label}}
-  open_btn_class="contents"
+<Dropdown
+  id={@id || "rss-feed-menu"}
+  position="bottom-end"
+  close_on_select
+  trigger_class="!w-auto tooltip tooltip-left btn btn-ghost btn-square btn-sm shrink-0 p-0 [@media(pointer:coarse)]:size-11"
+  trigger_opts={["data-tip": @label, "aria-label": @label]}
+  label={@label}
 >
-  <p class="text-sm text-base-content/70">
-    {l(
-      "Paste the address of an RSS or Atom feed. Its new posts are imported here, tagged #rss, and only visible to the circle you choose (and to you)."
-    )}
-  </p>
-  <input
-    type="url"
-    name="link"
-    required
-    autocomplete="off"
-    placeholder={l("https://example.com/feed.xml")}
-    aria-label={l("Feed address")}
-    class="w-full input input-bordered"
-  />
-  <label class="w-full form-control">
-    <span class="text-sm label-text">{l("Circle that can see its posts")}</span>
-    <select
-      name="circle_id"
-      required
-      class="w-full select select-bordered"
-      aria-label={l("Circle that can see its posts")}
-    >
-      <option value="" disabled selected>{l("Choose a circle")}</option>
-      <option :for={{circle_id, name} <- @circles} value={circle_id}>{name}</option>
-    </select>
-  </label>
-  <p :if={@circles == []} class="text-sm text-warning">
-    {l("Create a circle first.")}
-    <a href="/circles" class="link">{l("Manage circles")}</a>
-  </p>
-  <div x-data="{ rules: [] }" class="flex w-full flex-col gap-2">
-    <div class="flex items-center justify-between gap-2">
-      <span class="text-sm font-medium">{l("Filter rules")}</span>
-      <button
-        type="button"
-        x-show="rules.length < 25"
-        @click="rules.push({ action: 'skip', field: 'any', value: '' })"
-        class="btn btn-sm btn-soft"
-      >
-        {l("Add rule")}
-      </button>
-    </div>
-    <p x-show="rules.length === 0" class="text-xs text-base-content/70">
-      {l("No rules: everything in the feed is imported.")}
-    </p>
-    <template x-for="(rule, index) in rules" :key="index">
-      <div class="flex w-full min-w-0 flex-col gap-2 rounded-box border border-divider p-2">
-        <div class="flex w-full min-w-0 items-center gap-2">
-          <select
-            name="filter_actions[]"
-            x-model="rules[index].action"
-            class="select select-sm select-bordered min-w-0 flex-1"
-            aria-label={l("Rule action")}
-          >
-            <option value="skip">{l("Skip")}</option>
-            <option value="include">{l("Only import")}</option>
-          </select>
-          <select
-            name="filter_fields[]"
-            x-model="rules[index].field"
-            class="select select-sm select-bordered min-w-0 flex-1"
-            aria-label={l("Rule field")}
-          >
-            <option value="any">{l("Anywhere")}</option>
-            <option value="title">{l("Title")}</option>
-            <option value="text">{l("Text")}</option>
-            <option value="author">{l("Author")}</option>
-            <option value="link">{l("Link")}</option>
-            <option value="category">{l("Category")}</option>
-          </select>
-          <button
-            type="button"
-            @click="rules.splice(index, 1)"
-            class="btn btn-sm btn-square shrink-0"
-            aria-label={l("Remove rule")}
-          >
-            <#Icon iconify="ph:x" class="size-4" />
-          </button>
-        </div>
-        <label class="flex w-full min-w-0 items-center gap-2">
-          <span class="shrink-0 text-xs text-base-content/70">{l("contains")}</span>
-          <input
-            type="text"
-            name="filter_values[]"
-            x-model="rules[index].value"
-            class="input input-sm input-bordered min-w-0 w-full flex-1"
-            placeholder={l("e.g. sponsored, elixir, /promo/")}
-            aria-label={l("Rule phrase")}
-          />
-        </label>
-      </div>
-    </template>
-    <p class="text-xs text-base-content/70">
-      {l(
-        "Rules match ignoring case. Only import rules are ORed (an entry must match one); Skip rules are ORed and always win."
-      )}
-    </p>
-    <p class="text-xs text-base-content/70">
-      {l(
-        "Submitting the same feed again updates its filters and circle while keeping its interval and bot setting. To turn off bot publishing, stop syncing the feed first."
-      )}
-    </p>
-  </div>
-  <label class="flex items-center gap-2 text-sm cursor-pointer">
-    <input type="checkbox" name="as_bot" value="true" class="checkbox checkbox-sm">
-    <span>{l("Publish as a bot instead of you")}</span>
-  </label>
-  <:open_btn>
+  <:trigger>
     <#Icon iconify="ph:rss" class="size-4 shrink-0" />
-    <span class="sr-only">{@label}</span>
-  </:open_btn>
-  <:action_btns>
-    <button class="normal-case btn-sm btn btn-primary">
-      {l("Add feed")}
-    </button>
-  </:action_btns>
-</Bonfire.UI.Common.OpenModalLive>
+  </:trigger>
+
+  <li>
+    <Bonfire.UI.Common.OpenModalLive
+      id="rss-add-feed-modal"
+      title_text={l("Add an RSS feed")}
+      form_opts={%{"phx-submit" => "Bonfire.Rss:subscribe"}}
+      open_btn_wrapper_class="!w-full btn btn-ghost btn-sm justify-start gap-2 border-0"
+      open_btn_class="contents"
+      open_btn_opts={%{"data-role" => "rss_add_feed"}}
+    >
+      <:open_btn>
+        <span aria-hidden="true">➕</span>
+        <span>{l("Add an RSS feed")}</span>
+      </:open_btn>
+      <p class="text-sm text-base-content/70">
+        {l(
+          "Paste the address of an RSS or Atom feed. Its new posts are imported here, tagged #rss, and only visible to the circle you choose (and to you)."
+        )}
+      </p>
+      <input
+        type="url"
+        name="link"
+        required
+        autocomplete="off"
+        placeholder={l("https://example.com/feed.xml")}
+        aria-label={l("Feed address")}
+        class="w-full input input-bordered"
+      />
+      <label class="w-full form-control">
+        <span class="text-sm label-text">{l("Circle that can see its posts")}</span>
+        <select
+          name="circle_id"
+          required
+          class="w-full select select-bordered"
+          aria-label={l("Circle that can see its posts")}
+        >
+          <option value="" disabled selected>{l("Choose a circle")}</option>
+          <option :for={{circle_id, name} <- @circles} value={circle_id}>{name}</option>
+        </select>
+      </label>
+      <p :if={@circles == []} class="text-sm text-warning">
+        {l("Create a circle first.")}
+        <a href="/circles" class="link">{l("Manage circles")}</a>
+      </p>
+      <Bonfire.Rss.Web.RssRuleBuilderLive id="rss-add-rules" rules={[]} />
+      <p class="text-xs text-base-content/70">
+        {l(
+          "Submitting the same feed again updates its filters and circle while keeping its interval and bot setting. To turn off bot publishing, stop syncing the feed first."
+        )}
+      </p>
+      <label class="flex items-center gap-2 text-sm cursor-pointer">
+        <input type="checkbox" name="as_bot" value="true" class="checkbox checkbox-sm" />
+        <span>{l("Publish as a bot instead of you")}</span>
+      </label>
+      <:action_btns>
+        <button class="normal-case btn-sm btn btn-primary">{l("Add feed")}</button>
+      </:action_btns>
+    </Bonfire.UI.Common.OpenModalLive>
+  </li>
+
+  <li>
+    <Bonfire.UI.Common.OpenModalLive
+      id="rss-manage-feeds-modal"
+      title_text={l("Manage my feeds")}
+      no_actions
+      open_btn_wrapper_class="!w-full btn btn-ghost btn-sm justify-start gap-2 border-0"
+      open_btn_class="contents"
+      open_btn_opts={%{"data-role" => "rss_manage_feeds"}}
+    >
+      <:open_btn>
+        <span aria-hidden="true">⚙</span>
+        <span>{l("Manage my feeds")}</span>
+      </:open_btn>
+      <div x-data="{ editing: null }" class="flex w-full flex-col gap-3">
+        <p :if={@feeds == []} class="text-sm text-base-content/70">
+          {l("No RSS feeds yet.")}
+        </p>
+        <div
+          :for={feed <- @feeds}
+          class="flex flex-col gap-2 rounded-box border border-divider p-3"
+          data-role="rss_feed"
+          data-feed-id={feed.id}
+        >
+          <div class="flex items-start gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="font-medium truncate">{feed.name || feed.link}</div>
+              <div :if={feed.name} class="break-all text-xs text-base-content/70">{feed.link}</div>
+              <div class="text-xs text-base-content/60">{feed_status(feed)}</div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost btn-square shrink-0"
+              @click={"editing = editing === '#{feed.id}' ? null : '#{feed.id}'"}
+              aria-label={l("Edit feed")}
+              title={l("Edit feed")}
+            >
+              <span aria-hidden="true">⚙</span>
+              <span class="sr-only">{l("Edit feed")}</span>
+            </button>
+          </div>
+          <form
+            x-show={"editing === '#{feed.id}'"}
+            class="flex flex-col gap-2 border-t-hair border-divider pt-2"
+            phx-submit="Bonfire.Rss:update_feed"
+          >
+            <input type="hidden" name="id" value={feed.id} />
+            <label class="w-full form-control">
+              <span class="text-sm label-text">{l("Circle that can see its posts")}</span>
+              <select name="circle_id" required class="w-full select select-sm select-bordered">
+                <option
+                  :for={{circle_id, name} <- @circles}
+                  value={circle_id}
+                  selected={circle_id == feed.circle_id}
+                >{name}</option>
+              </select>
+            </label>
+            <Bonfire.Rss.Web.RssRuleBuilderLive id={"rss-edit-rules-#{feed.id}"} rules={feed.rules} />
+            <label class="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                name="as_bot"
+                value="true"
+                checked={feed.as_bot?}
+                class="checkbox checkbox-sm"
+              />
+              <span>{l("Publish as a bot instead of you")}</span>
+            </label>
+            <label class="w-full form-control">
+              <span class="text-sm label-text">{l("How often to fetch")}</span>
+              <select name="interval" class="w-full select select-sm select-bordered">
+                <option
+                  :for={{minutes, label} <- interval_options(feed.interval)}
+                  value={minutes}
+                  selected={minutes == feed.interval}
+                >{label}</option>
+              </select>
+            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="submit" class="btn btn-sm btn-primary">{l("Save feed")}</button>
+              <button
+                type="button"
+                phx-click="Bonfire.Rss:delete_feed"
+                phx-value-id={feed.id}
+                data-confirm={l("Stop syncing this feed? Already imported posts stay.")}
+                class="btn btn-sm btn-outline btn-error"
+              >{l("Stop syncing")}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Bonfire.UI.Common.OpenModalLive>
+  </li>
+</Dropdown>

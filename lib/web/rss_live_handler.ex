@@ -7,6 +7,7 @@ defmodule Bonfire.Rss.LiveHandler do
   use Bonfire.UI.Common.Web, :live_handler
 
   alias Bonfire.Common.Import
+  alias Bonfire.Rss.Feeds
   alias Bonfire.Rss.Filter
   alias Bonfire.Rss.Import, as: RssImport
   alias Bonfire.Social.Import.Subscriptions
@@ -49,6 +50,41 @@ defmodule Bonfire.Rss.LiveHandler do
         warn(other, "Could not subscribe to an RSS feed")
 
         {:noreply, assign_flash(socket, :error, l("Could not subscribe to that feed"))}
+    end
+  end
+
+  def handle_event("update_feed", %{"id" => id} = params, socket) do
+    with %{} = user <- current_user_required!(socket),
+         {:ok, circle_id} <- chosen_circle_id(user, params),
+         {:ok, rules} <- filter_rules(params),
+         {:ok, interval} <- chosen_interval(params),
+         {:ok, _updated} <-
+           Feeds.update(user, id, circle_id, rules, params["as_bot"] == "true", interval) do
+      Bonfire.UI.Common.OpenModalLive.close()
+
+      {:noreply, assign_flash(socket, :info, l("Feed updated"))}
+    else
+      {:error, message} when is_binary(message) ->
+        {:noreply, assign_flash(socket, :error, message)}
+
+      other ->
+        warn(other, "Could not update an RSS feed")
+        {:noreply, assign_flash(socket, :error, l("Could not update that feed"))}
+    end
+  end
+
+  def handle_event("delete_feed", %{"id" => id}, socket) do
+    with %{} = user <- current_user_required!(socket),
+         :ok <- Feeds.stop(user, id) do
+      Bonfire.UI.Common.OpenModalLive.close()
+      {:noreply, assign_flash(socket, :info, l("Feed removed"))}
+    else
+      {:error, message} when is_binary(message) ->
+        {:noreply, assign_flash(socket, :error, message)}
+
+      other ->
+        warn(other, "Could not remove an RSS feed")
+        {:noreply, assign_flash(socket, :error, l("Could not remove that feed"))}
     end
   end
 
@@ -125,6 +161,15 @@ defmodule Bonfire.Rss.LiveHandler do
     do: %{"interval" => Integer.to_string(interval)}
 
   defp preserved_fields(_settings), do: %{}
+
+  defp chosen_interval(%{"interval" => interval}) do
+    case Integer.parse(to_string(interval)) do
+      {value, ""} when value > 0 -> {:ok, value}
+      _ -> {:error, l("Choose how often to fetch this feed")}
+    end
+  end
+
+  defp chosen_interval(_params), do: {:ok, nil}
 
   # Subscriptions always sync the feed; only bot authorship is opt-in.
   defp ticked_keys(params, settings) do

@@ -21,7 +21,7 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
   ]
 
   # Scope the selector to this modal because the feed header contains other modal buttons.
-  @open_button "#Bonfire-UI-Common-OpenModalLive_Bonfire-Rss-Web-RssSubscribeButtonLive button"
+  @open_button "#rss-add-feed-modal button"
   @form "form[phx-submit='Bonfire.Rss:subscribe']"
 
   # Other addresses return 404 so tests cannot accidentally fetch unrelated content.
@@ -97,9 +97,10 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     assert html =~ "External feeds"
     assert html =~ "Add an RSS feed"
     assert html =~ "About this feed"
+    assert has_element?(view, "#rss-feed-menu_trigger")
+    assert has_element?(view, "[data-role=rss_add_feed]")
+    assert has_element?(view, "[data-role=rss_manage_feeds]")
     assert has_element?(view, @open_button)
-    # a link to the kept feeds, which are otherwise only reachable from the settings pages
-    assert has_element?(view, "a[data-role=rss_my_feeds][href='/settings/user/import']")
   end
 
   test "the bot option in the form publishes the feed's posts as the bot, not as the person", %{
@@ -284,6 +285,60 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
 
     assert html =~ "This feed could not be fetched"
     assert Subscriptions.list(me) == []
+  end
+
+  test "the manager lists imported feeds and edits or removes them", %{
+    conn: conn,
+    me: me,
+    circle: circle
+  } do
+    serve(File.read!(@rss_path), "application/rss+xml")
+    {:ok, view, _html} = live(conn, "/feed/rss")
+
+    assert submit(view, @link, circle.id) =~ "Fetching that feed"
+    assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+    sub = Subscriptions.get_by_link(me, @link)
+
+    {:ok, view2, _html} = live(conn, "/feed/rss")
+    view2 |> element("[data-role=rss_manage_feeds]") |> render_click()
+    html = render(view2)
+    assert html =~ "Example"
+    assert html =~ "3 items imported"
+    refute html =~ "0 items imported"
+    assert has_element?(view2, "[data-role=rss_feed] button[aria-label='Edit feed']")
+
+    {:ok, other_circle} = Circles.create(me, %{named: %{name: "Other circle"}})
+
+    assert render_submit(view2, "Bonfire.Rss:update_feed", %{
+             "id" => sub.id,
+             "circle_id" => other_circle.id,
+             "as_bot" => "true",
+             "interval" => "60",
+             "filter_actions" => ["include"],
+             "filter_fields" => ["category"],
+             "filter_values" => ["Science"]
+           }) =~ "Feed updated"
+
+    updated = Subscriptions.get_by_link(me, @link)
+    assert Subscriptions.data(updated)["interval"] == 60
+
+    assert [
+             %{
+               "options" => %{"as_bot" => true},
+               "stage_options" => %{
+                 "to_circles" => [circle_id],
+                 "filter" => %{
+                   "rules" => [
+                     %{"action" => "include", "field" => "category", "value" => "Science"}
+                   ]
+                 }
+               }
+             }
+           ] = Subscriptions.sources(updated)
+
+    assert circle_id == other_circle.id
+    render_submit(view2, "Bonfire.Rss:delete_feed", %{"id" => sub.id})
+    assert Subscriptions.get_by_link(me, @link) == nil
   end
 
   test "a feed's address is kept as the person's subscription, and its entries show in the :rss feed",

@@ -42,7 +42,6 @@ defmodule Bonfire.Rss.RuntimeConfig do
             feedback_message: l("Add an RSS or Atom feed to see its posts here."),
             enable_marker: true,
             page_header_aside: [
-              {Bonfire.Rss.Web.RssMyFeedsButtonLive, []},
               {Bonfire.Rss.Web.RssSubscribeButtonLive, []}
             ]
           ]

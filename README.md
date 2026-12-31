@@ -7,11 +7,11 @@ This extension **imports** external RSS/Atom feeds. Bonfire's separate outbound 
 ## What it does
 
 - Adds `/feed/rss`, the **External feeds** preset, listing imported posts tagged `#rss` and excluding likes, votes, follows, and requests.
-- Puts **Add an RSS feed** in that feed's header. The modal accepts an RSS or Atom URL, requires one of the subscriber's own circles, offers a small filter-rule generator (action, field, phrase), and offers **Publish as a bot instead of you**.
+- Puts an RSS menu in that feed's header with **➕ Add an RSS feed** and **⚙ Manage my feeds**. The add/edit form accepts an RSS or Atom URL or feed, requires one of the subscriber's own circles, offers a small filter-rule generator (action, field, phrase), bot authorship, and fetch interval.
 - Stages each entry, then imports it in an Oban job with its title, markup, source link, and original publication date. Existing canonical links and entries rejected by the subscription's filter rules are skipped before any post job is queued. Each post uses the `"private"` boundary addressed to that circle (and to the subscriber when the bot is the author).
 - Always keeps header subscriptions in sync for the signed-in user; the default interval is daily (1,440 minutes). The generic importer's link picker cannot supply a circle, so RSS imports there fail closed with the circle-required error; use `/feed/rss` to subscribe.
 - Can publish through one instance-wide `RSS bot` service character instead of the subscriber, and persists that choice for later syncs.
-- Adds **My feeds**, linking to the **Kept in sync** list at `/settings/user/import`.
+- **Manage my feeds** lists the person's RSS feeds with their fetched status and imported count, and a gear button opens an inline editor for circle, rules, bot setting, and interval plus **Stop syncing**. Imported posts record their source feed so counts work for both user-authored and bot-authored imports.
 
 The main flow is:
 
@@ -38,11 +38,12 @@ During development, the app root's `config/current_flavour/deps.path` maps `bonf
 | [`lib/integration.ex`](lib/integration.ex) | Extension identity | `Bonfire.Rss` uses `declare_extension/2` to contribute the name, icon, description, and default navigation. It also exposes `repo/0`. |
 | [`lib/runtime_config.ex`](lib/runtime_config.ex) | Runtime configuration | Implements `Bonfire.Common.ConfigModule`; configures HTML sanitising and contributes the `:rss` feed preset, including `page_header_aside`. |
 | [`lib/filter.ex`](lib/filter.ex) | Domain rules | Pure structured rule parser and entry matcher (action, field, phrase); normalizes legacy include/exclude rules; no Repo, LiveView, Oban, or localisation dependencies. |
-| [`lib/import/rss.ex`](lib/import/rss.ex) | Domain/import framework | Implements `Bonfire.Common.ImportModule`: link detection, fetch, parse (including RSS/Atom categories), staging, materialization/filtering, and `perform_import/3`. |
+| [`lib/import/rss.ex`](lib/import/rss.ex) | Domain/import framework | Implements `Bonfire.Common.ImportModule`: link detection, fetch, parse (including RSS/Atom categories), staging, materialization/filtering, metadata recording, and `perform_import/3`. |
+| [`lib/feeds.ex`](lib/feeds.ex) | Feed manager domain | Lists a person's RSS feeds with parsed circle/rules/bot/interval and accurate imported counts; updates/stops subscriptions; records `imported_from`/`imported_for` on posts and initial `last_fetched`. |
 | [`lib/bot.ex`](lib/bot.ex) | Domain identity | Gets or creates the single `RSS bot` service character on first use. It has no account, cannot sign in, and is unlisted. |
-| [`lib/web/rss_live_handler.ex`](lib/web/rss_live_handler.ex) | Web events | Shared `Bonfire.Rss.LiveHandler` for the namespaced `"Bonfire.Rss:subscribe"` event, including authentication, circle/filter validation, resubmission preservation, and error flash messages. |
-| [`lib/web/components/rss_subscribe_button_live.ex`](lib/web/components/rss_subscribe_button_live.ex) + [`.sface`](lib/web/components/rss_subscribe_button_live.sface) | Stateless Surface UI | Renders `OpenModalLive`, the URL input, circle select, Alpine-powered filter-rule generator, bot checkbox, and `phx-submit`. |
-| [`lib/web/components/rss_my_feeds_button_live.ex`](lib/web/components/rss_my_feeds_button_live.ex) + [`.sface`](lib/web/components/rss_my_feeds_button_live.sface) | Stateless Surface UI | Renders a `LinkLive` to `/settings/user/import`, guarded by `:if={current_user_id(@__context__)}`. |
+| [`lib/web/rss_live_handler.ex`](lib/web/rss_live_handler.ex) | Web events | Shared `Bonfire.Rss.LiveHandler` for namespaced events: `subscribe`, `update_feed`, and `delete_feed`, including authentication, circle/filter validation, resubmission preservation, and error flash messages. |
+| [`lib/web/components/rss_subscribe_button_live.ex`](lib/web/components/rss_subscribe_button_live.ex) + [`.sface`](lib/web/components/rss_subscribe_button_live.sface) | Stateless Surface UI | Renders the collapsed RSS menu with add/manage modals, feed list, edit forms, status/count text, and interval options. |
+| [`lib/web/components/rss_rule_builder_live.ex`](lib/web/components/rss_rule_builder_live.ex) + [`.sface`](lib/web/components/rss_rule_builder_live.sface) | Stateless Surface UI | Alpine-powered structured filter-rule generator reused by the add and edit modals. |
 | [`lib/migrations.ex`](lib/migrations.ex) | Data boilerplate | Empty generated migration helper. This feature stores posts and subscriptions through existing extensions, so it defines no schema or migration of its own. |
 
 `config/runtime.exs` calls `Bonfire.Rss.RuntimeConfig.config/0`; the `ConfigModule` behaviour also makes runtime configuration discoverable at application startup. There is no new Bonfire Settings form: the extension's setting is OTP config populated from `BONFIRE_RSS_SANITISE`.
@@ -105,14 +106,13 @@ The implementation follows [`docs/building/create-a-new-extension.md`](../../doc
 | Bot choice as item options | Reuses validated `option_flags/4`, job args, and subscription persistence instead of adding a parallel setting or a second import operation. |
 | Circle as the import boundary | `publish_imported/3` gets `boundary: "private"` and `to_circles: [...]`, matching the composer's `toggle_audience_circle` invariant. The circle rides `stage_options`, is required at staging and revalidated at materialization, and the bot case grants the subscriber `participate`; no circle means no import. Generic link picker and legacy circle-less subscriptions fail at staging. |
 | Structured rules in `stage_options.filter` | Small field/action generator avoids free-text syntax; skip/include OR semantics match the approved v1 design; materialize gate keeps filtering before jobs/posts/dedupe with no core edits and preserves the no-filter fast path. Legacy free-text filters still parse. |
-| Reuse `/settings/user/import` | It already lists, syncs, changes intervals for, and stops subscriptions. A `/rss/subscriptions` page would duplicate that UI and require routing work; `/feed/:tab` already belongs to `FeedsLive`. |
+| Reuse `/settings/user/import` for non-RSS imports; RSS gets its own manager modal in the header | The RSS manager adds accurate counts (including bot-authored posts), feed-source metadata, and inline circle/rules/bot/interval editing without changing core settings UI or adding a route. |
 | `Floki` + small RFC 822 parser | Floki already parses the XML/HTML shapes needed here. `DatesTimes.to_date_time/1` handles ISO 8601 but not RSS `pubDate`, so `rfc822_date/1` normalises it to ISO first instead of adding a date dependency. |
 
 The feed/header connection is only configuration:
 
 ```elixir
 page_header_aside: [
-  {Bonfire.Rss.Web.RssMyFeedsButtonLive, []},
   {Bonfire.Rss.Web.RssSubscribeButtonLive, []}
 ]
 ```
@@ -147,11 +147,11 @@ with %{} = user <- current_user_required!(socket),
 
 ## Testing the extension
 
-The suite contains **49 tests**: [`test/filter_test.exs`](test/filter_test.exs) has **15** pure rule tests; [`test/import/rss_test.exs`](test/import/rss_test.exs) defines `Bonfire.Rss.ImportTest` with **26 backend tests** using `Bonfire.Rss.DataCase`; [`test/web/rss_subscribe_test.exs`](test/web/rss_subscribe_test.exs) defines `Bonfire.Rss.Web.SubscribeTest` with **8 UI tests** using `Bonfire.Rss.ConnCase`. Backend and UI suites use `async: false`; they mock HTTP and drain shared background work.
+The suite contains **50 tests**: [`test/filter_test.exs`](test/filter_test.exs) has **15** pure rule tests; [`test/import/rss_test.exs`](test/import/rss_test.exs) defines `Bonfire.Rss.ImportTest` with **26 backend tests** using `Bonfire.Rss.DataCase`; [`test/web/rss_subscribe_test.exs`](test/web/rss_subscribe_test.exs) defines `Bonfire.Rss.Web.SubscribeTest` with **9 UI tests** using `Bonfire.Rss.ConnCase`. Backend and UI suites use `async: false`; they mock HTTP and drain shared background work.
 
-- Filter coverage: structured parsing/blank handling/case-insensitive dedupe, malformed fields/actions, rule and phrase caps, legacy include/exclude compatibility, skip precedence, include OR, per-field matching including categories, markup/entity handling, no-filter fast path, string-keyed options, invalid persisted rules, all-filtered subscriptions, resubmission, and sync replay.
+- Filter coverage: structured parsing/blank handling/case-insensitive dedupe, malformed fields/actions, rule and phrase caps, legacy include/exclude compatibility, skip precedence, include OR, per-field matching including categories, markup/entity handling, no-filter fast path, string-keyed options, invalid persisted rules, all-filtered subscriptions, resubmission, and sync replay. Manager coverage: imported counts for user/bot posts, last-fetched tracking, editing feed circle/rules/bot/interval, and stopping sync.
 - Backend coverage: RSS/Atom staging and category parsing, CDATA/entities, time zones and missing dates, GUID and alternate-link selection, invalid inputs, detection scores, stage-link circle requirement, materialized jobs, strict circle validation, bot args, canonical-link deduplication, `#rss` feed filtering, circle-only visibility, daily subscriptions, persisted bot authorship, sync circle replay, and legacy circle-less sync refusal.
-- UI coverage: header buttons and **My feeds**, bot publishing from the modal, circle ownership checks, rule-generator markup, filter validation and persistence, preservation of interval/bot settings on resubmission, a useful fetch error with no subscription, and imported entries appearing after a fresh `/feed/rss` visit.
+- UI coverage: collapsed RSS menu, manage-feed status/count and edit gear, bot publishing from the add modal, circle ownership checks, rule-generator markup, filter validation and persistence, preservation of interval/bot settings on resubmission, a useful fetch error with no subscription, and imported entries appearing after a fresh `/feed/rss` visit.
 - [`test/fixtures/feed_rss.xml`](test/fixtures/feed_rss.xml), [`feed_atom.xml`](test/fixtures/feed_atom.xml), and [`page.html`](test/fixtures/page.html) make parsing deterministic. `Tesla.Mock.mock/1` serves those bodies only at the expected test URL and returns 404 elsewhere.
 
 Imports have two job levels: the first materializes the staged import and creates the subscription; recursive jobs publish entries. Drain the whole queue before asserting either result:
@@ -182,7 +182,8 @@ The last command serves the community flavour at `http://localhost:4010`; sign i
 - **Submitting does not create a subscription synchronously** — subscription creation happens inside the materialize Oban job. Drain recursively before querying it, and poll when asserting asynchronously rendered feed content.
 - **Module:event strings pass the guest guard** — `Bonfire.UI.Common.LiveHandlers` permits a binary event containing `:` before delegation. `current_user_required!(socket)` in [`lib/web/rss_live_handler.ex`](lib/web/rss_live_handler.ex) is therefore a security boundary, not optional decoration.
 - **`l/1` in `RuntimeConfig` runs at boot** — config strings are evaluated under the default locale. Bonfire relocalises known display keys such as `name`, `description`, and `feedback_title` at display time; do not assume boot-time `l/1` alone provides per-request translation.
-- **Header aside order is significant** — the layout renders the list in order, and `FeedsLive.configure_widgets/1` appends **About this feed**. Here the order is My feeds, subscribe, then details; its heading code removes old details buttons before rebuilding to avoid duplicates.
+- **Header aside order is significant** — the layout renders the list in order, and `FeedsLive.configure_widgets/1` appends **About this feed**. Here the order is the RSS menu, then details; its heading code removes old details buttons before rebuilding to avoid duplicates.
+- **Imported count needs metadata** — `publish_imported/3` alone only stores the canonical URI. RSS also records `imported_from` (feed link) and `imported_for` (subscriber) on each post's `extra_info`, and sets `last_fetched` on the subscription from the first item job, so the manager and core kept-link rows show real counts including bot-authored posts.
 - **Circle is required at staging and materialization** — `stage_link/2` refuses a link with no non-empty `to_circles` before fetching, so the generic link picker shows the error and a legacy subscription saved without a circle returns an error on sync; uploaded files use `stage/1` and still fail closed in `materialize/3`.
 - **Filtering is evaluated only after canonical dedupe** — `materialize/3` partitions imported URLs first, then applies rules; with no rules it keeps the index-only fast path and never opens item files. Filtered entries are not imported or recorded, so a later sync/resubmit can admit them while the publisher still lists them. Categories come from RSS `<category>` text and Atom `<category term/label>` attributes during staging.
 - **Legacy filter rules are normalized** — stored `%{"include" => [...], "exclude" => [...]}` maps still parse into `include`/`skip` rules on field `any` with the old field limits; new UI submissions use `%{"rules" => [...]}` with the 25-rule / 1,000-byte limits.
@@ -192,7 +193,7 @@ The last command serves the community flavour at `http://localhost:4010`; sign i
 ## Try it, then build your own
 
 1. Register and compile the extension, then run the dev command above.
-2. Visit `/feed/rss`, add an RSS/Atom URL, choose one of your circles, optionally add filter rules (action, field, phrase) and bot authorship, and watch `/settings/user/import_status`.
+2. Visit `/feed/rss`, open the RSS menu, add an RSS/Atom URL with a circle, optional rules, bot authorship, and interval, or use **⚙ Manage my feeds** to edit or stop existing feeds.
 3. Open `/settings/user/import` to change the interval, sync now, or stop syncing. Stopping leaves already imported posts in place.
 4. Optionally set `BONFIRE_RSS_SANITISE` to `strict`, `page`, `unsafe`, or the default `imported`. Treat `unsafe` as trusting the feed's HTML completely.
 

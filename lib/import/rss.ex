@@ -15,6 +15,7 @@ defmodule Bonfire.Rss.Import do
   alias Bonfire.Common.Config
   alias Bonfire.Common.Import
   alias Bonfire.Rss.Bot
+  alias Bonfire.Rss.Feeds
   alias Bonfire.Rss.Filter
 
   @op "rss_post_import"
@@ -137,9 +138,12 @@ defmodule Bonfire.Rss.Import do
         {imported, entries} = Enum.split_with(index, &MapSet.member?(imported_urls, &1[:url]))
         as_bot? = opts[:as_bot] == true
 
-        {jobs, excluded, not_included} =
-          materialized_entries(dir, entries, rules, as_bot?, circle_ids)
+        feed = staged[:link] || staged["link"]
 
+        {jobs, excluded, not_included} =
+          materialized_entries(dir, entries, rules, as_bot?, circle_ids, feed)
+
+        jobs = touch_first_job(jobs)
         skipped = already_lines(length(imported)) ++ filter_skip_lines(excluded, not_included)
 
         {:ok, %{jobs: jobs, skipped: skipped}}
@@ -179,8 +183,16 @@ defmodule Bonfire.Rss.Import do
         publish_opts(args, circle_ids, opts[:current_user])
       )
       |> case do
-        {:ok, post} -> {:ok, post}
-        other -> Import.handle_error(@op, identifier, other)
+        {:ok, post} ->
+          Feeds.save_imported_from(post, args["feed"], opts[:current_user])
+
+          if args["touch_subscription"] == true,
+            do: Feeds.touch_last_fetched(opts[:current_user], args["feed"])
+
+          {:ok, post}
+
+        other ->
+          Import.handle_error(@op, identifier, other)
       end
     else
       {:error, _} = e -> e
@@ -197,11 +209,14 @@ defmodule Bonfire.Rss.Import do
 
   defp author_for(_args, opts), do: {:ok, opts[:current_user]}
 
-  defp job_args(dir, n, true, circle_ids),
-    do: %{"dir" => dir, "n" => n, "as_bot" => true, "to_circles" => circle_ids}
+  defp job_args(dir, n, as_bot?, circle_ids, feed) do
+    %{"dir" => dir, "n" => n, "to_circles" => circle_ids}
+    |> maybe_put_arg("as_bot", as_bot? == true, true)
+    |> maybe_put_arg("feed", is_binary(feed) and feed != "", feed)
+  end
 
-  defp job_args(dir, n, _, circle_ids),
-    do: %{"dir" => dir, "n" => n, "to_circles" => circle_ids}
+  defp maybe_put_arg(args, _key, false, _value), do: args
+  defp maybe_put_arg(args, key, true, value), do: Map.put(args, key, value)
 
   defp circles(staged, %{id: _} = user) do
     circle_ids =
@@ -252,16 +267,16 @@ defmodule Bonfire.Rss.Import do
     Filter.parse(options[@filter_key] || options["filter"])
   end
 
-  defp materialized_entries(dir, entries, %{rules: []}, as_bot?, circle_ids) do
-    {Enum.map(entries, &entry_job(dir, &1, as_bot?, circle_ids)), 0, 0}
+  defp materialized_entries(dir, entries, %{rules: []}, as_bot?, circle_ids, feed) do
+    {Enum.map(entries, &entry_job(dir, &1, as_bot?, circle_ids, feed)), 0, 0}
   end
 
-  defp materialized_entries(dir, entries, rules, as_bot?, circle_ids) do
+  defp materialized_entries(dir, entries, rules, as_bot?, circle_ids, feed) do
     {jobs, excluded, not_included} =
       Enum.reduce(entries, {[], 0, 0}, fn entry, {jobs, excluded, not_included} ->
         case Filter.decision(rules, read_item(dir, entry.n)) do
           :import ->
-            {[entry_job(dir, entry, as_bot?, circle_ids) | jobs], excluded, not_included}
+            {[entry_job(dir, entry, as_bot?, circle_ids, feed) | jobs], excluded, not_included}
 
           {:skip, :excluded} ->
             {jobs, excluded + 1, not_included}
@@ -274,14 +289,21 @@ defmodule Bonfire.Rss.Import do
     {Enum.reverse(jobs), excluded, not_included}
   end
 
-  defp entry_job(dir, entry, as_bot?, circle_ids) do
+  defp entry_job(dir, entry, as_bot?, circle_ids, feed) do
     %{
       key: :items,
       op: @op,
       identifiers: [entry[:url] || entry[:title] || "item #{entry.n}"],
-      args: job_args(dir, entry.n, as_bot?, circle_ids)
+      args: job_args(dir, entry.n, as_bot?, circle_ids, feed)
     }
   end
+
+  defp touch_first_job([%{args: %{"feed" => feed} = args} = job | rest])
+       when is_binary(feed) and feed != "" do
+    [%{job | args: Map.put(args, "touch_subscription", true)} | rest]
+  end
+
+  defp touch_first_job(jobs), do: jobs
 
   defp read_item(dir, n) do
     case File.read(item_path(dir, n)) do
