@@ -99,6 +99,7 @@ defmodule Bonfire.Rss.ImportTest do
       assert entry.summary =~ "Some summary text"
       assert entry.html =~ ~s(<a href="https://blog.example.local/one">a link in it</a>)
       assert entry.published_at == ~U[2024-01-16 09:30:00Z]
+      assert entry.categories == ["Technology", "Science"]
     end
 
     test "an entry's date is read in the zone it names, and falls back to no date" do
@@ -132,6 +133,7 @@ defmodule Bonfire.Rss.ImportTest do
       assert entry.author == "Ann Atom"
       # 10:00+01:00 is 09:00 UTC
       assert entry.published_at == ~U[2024-02-01 09:00:00Z]
+      assert entry.categories == ["tech", "Technology"]
       assert entry.html =~ "The body of the atom entry."
 
       later = item(staged, 2)
@@ -213,7 +215,12 @@ defmodule Bonfire.Rss.ImportTest do
       staged =
         staged!(@rss_path, %{
           to_circles: [circle.id],
-          filter: %{"include" => "dependencies", "exclude" => "email"}
+          filter: %{
+            "rules" => [
+              %{"action" => "include", "field" => "any", "value" => "dependencies"},
+              %{"action" => "skip", "field" => "any", "value" => "email"}
+            ]
+          }
         })
 
       assert {:ok, %{jobs: jobs, skipped: skipped}} =
@@ -225,6 +232,25 @@ defmodule Bonfire.Rss.ImportTest do
 
       assert Enum.any?(skipped, &(&1.reason =~ "1 entry skipped by exclude rules"))
       assert Enum.any?(skipped, &(&1.reason =~ "1 entry did not match include rules"))
+    end
+
+    test "category rules match parsed entry categories" do
+      me = fake_user!()
+      circle = circle!(me)
+
+      staged =
+        staged!(@rss_path, %{
+          to_circles: [circle.id],
+          filter: %{
+            "rules" => [%{"action" => "include", "field" => "category", "value" => "email"}]
+          }
+        })
+
+      assert {:ok, %{jobs: jobs}} = RssImport.materialize(staged, [:items], current_user: me)
+
+      assert Enum.map(jobs, & &1.identifiers) == [
+               ["https://blog.example.local/email-dependencies"]
+             ]
     end
 
     test "without a filter, materializing uses the index without reading item files" do
@@ -245,7 +271,9 @@ defmodule Bonfire.Rss.ImportTest do
         staged!(@rss_path)
         |> Map.put("stage_options", %{
           "to_circles" => [circle.id],
-          "filter" => %{"include" => ["email"], "exclude" => []}
+          "filter" => %{
+            "rules" => [%{"action" => "include", "field" => "title", "value" => "email"}]
+          }
         })
 
       assert {:ok, %{jobs: jobs}} = RssImport.materialize(staged, [:items], current_user: me)
@@ -259,7 +287,12 @@ defmodule Bonfire.Rss.ImportTest do
       me = fake_user!()
       circle = circle!(me)
 
-      staged = staged!(@rss_path, %{to_circles: [circle.id], filter: %{"include" => 123}})
+      staged =
+        staged!(@rss_path, %{
+          to_circles: [circle.id],
+          filter: %{"rules" => [%{"action" => "include", "field" => "body", "value" => "x"}]}
+        })
+
       assert {:error, :invalid_filter} = RssImport.materialize(staged, [:items], current_user: me)
     end
 
@@ -489,7 +522,9 @@ defmodule Bonfire.Rss.ImportTest do
       assert {:ok, staged} =
                Import.stage_link_or_detect(@link, :rss,
                  to_circles: [circle.id],
-                 filter: %{"include" => ["Script"], "exclude" => []}
+                 filter: %{
+                   "rules" => [%{"action" => "include", "field" => "title", "value" => "Script"}]
+                 }
                )
 
       on_exit(fn -> File.rm_rf(staged.dir) end)
@@ -501,13 +536,24 @@ defmodule Bonfire.Rss.ImportTest do
 
       sub = Subscriptions.get_by_link(me, @link)
 
-      assert [%{"stage_options" => %{"filter" => %{"include" => ["Script"]}}}] =
-               Subscriptions.sources(sub)
+      assert [
+               %{
+                 "stage_options" => %{
+                   "filter" => %{
+                     "rules" => [
+                       %{"action" => "include", "field" => "title", "value" => "Script"}
+                     ]
+                   }
+                 }
+               }
+             ] = Subscriptions.sources(sub)
 
       assert {:ok, restaged} =
                Import.stage_link_or_detect(@link, :rss,
                  to_circles: [circle.id],
-                 filter: %{"include" => ["Email"], "exclude" => []}
+                 filter: %{
+                   "rules" => [%{"action" => "include", "field" => "title", "value" => "Email"}]
+                 }
                )
 
       on_exit(fn -> File.rm_rf(restaged.dir) end)
@@ -522,8 +568,17 @@ defmodule Bonfire.Rss.ImportTest do
                  "https://blog.example.local/script-dependencies"
                ]
 
-      assert [%{"stage_options" => %{"filter" => %{"include" => ["Email"]}}}] =
-               Subscriptions.sources(Subscriptions.get_by_link(me, @link))
+      assert [
+               %{
+                 "stage_options" => %{
+                   "filter" => %{
+                     "rules" => [
+                       %{"action" => "include", "field" => "title", "value" => "Email"}
+                     ]
+                   }
+                 }
+               }
+             ] = Subscriptions.sources(Subscriptions.get_by_link(me, @link))
     end
 
     test "a filter matching no entries creates no posts but keeps the subscription" do
@@ -534,7 +589,11 @@ defmodule Bonfire.Rss.ImportTest do
       assert {:ok, staged} =
                Import.stage_link_or_detect(@link, :rss,
                  to_circles: [circle.id],
-                 filter: %{"include" => ["nothing matches this"], "exclude" => []}
+                 filter: %{
+                   "rules" => [
+                     %{"action" => "include", "field" => "any", "value" => "nothing matches this"}
+                   ]
+                 }
                )
 
       on_exit(fn -> File.rm_rf(staged.dir) end)
@@ -542,8 +601,21 @@ defmodule Bonfire.Rss.ImportTest do
       assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
       assert Peered.list_by_canonical_uris(@entry_urls) == []
 
-      assert [%{"stage_options" => %{"filter" => %{"include" => ["nothing matches this"]}}}] =
-               Subscriptions.sources(Subscriptions.get_by_link(me, @link))
+      assert [
+               %{
+                 "stage_options" => %{
+                   "filter" => %{
+                     "rules" => [
+                       %{
+                         "action" => "include",
+                         "field" => "any",
+                         "value" => "nothing matches this"
+                       }
+                     ]
+                   }
+                 }
+               }
+             ] = Subscriptions.sources(Subscriptions.get_by_link(me, @link))
     end
 
     test "invalid persisted filter rules fail closed on sync" do
@@ -559,7 +631,9 @@ defmodule Bonfire.Rss.ImportTest do
                  options: %{as_bot: false},
                  stage_options: %{
                    "to_circles" => [circle.id],
-                   "filter" => %{"include" => 123}
+                   "filter" => %{
+                     "rules" => [%{"action" => "include", "field" => "body", "value" => "x"}]
+                   }
                  }
                })
 

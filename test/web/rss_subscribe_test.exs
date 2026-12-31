@@ -50,6 +50,20 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     |> render_submit()
   end
 
+  defp submit_rules(view, link, circle_id, rules, extra \\ %{}) do
+    params =
+      %{
+        "link" => link,
+        "circle_id" => circle_id,
+        "filter_actions" => Enum.map(rules, &elem(&1, 0)),
+        "filter_fields" => Enum.map(rules, &elem(&1, 1)),
+        "filter_values" => Enum.map(rules, &elem(&1, 2))
+      }
+      |> Map.merge(extra)
+
+    render_submit(view, "Bonfire.Rss:subscribe", params)
+  end
+
   # Feed content arrives asynchronously after mount, so assertions must wait for it.
   defp wait_for(view, text, tries \\ 50) do
     html = render(view)
@@ -154,7 +168,7 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     assert Subscriptions.list(me) == []
   end
 
-  test "filter rules from the form are stored and applied", %{
+  test "filter rules from the generator are stored and applied", %{
     conn: conn,
     me: me,
     circle: circle
@@ -162,18 +176,34 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     serve(File.read!(@rss_path), "application/rss+xml")
     {:ok, view, _html} = live(conn, "/feed/rss")
 
-    assert submit(view, @link, circle.id, %{"filter_include" => "Script"}) =~ "Fetching that feed"
+    view |> element(@open_button) |> render_click()
+    html = render(view)
+    assert html =~ "Filter rules"
+    assert html =~ "Add rule"
+    assert html =~ "Category"
+
+    assert submit_rules(view, @link, circle.id, [{"include", "category", "Science"}]) =~
+             "Fetching that feed"
 
     assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
 
     assert [%{canonical_uri: "https://blog.example.local/script-dependencies"}] =
              Bonfire.Federate.ActivityPub.Peered.list_by_canonical_uris(@entry_urls)
 
-    assert [%{"stage_options" => %{"filter" => %{"include" => ["Script"]}}}] =
-             Subscriptions.sources(Subscriptions.get_by_link(me, @link))
+    assert [
+             %{
+               "stage_options" => %{
+                 "filter" => %{
+                   "rules" => [
+                     %{"action" => "include", "field" => "category", "value" => "Science"}
+                   ]
+                 }
+               }
+             }
+           ] = Subscriptions.sources(Subscriptions.get_by_link(me, @link))
   end
 
-  test "oversized filter text is refused before staging", %{
+  test "oversized rule phrase is refused before staging", %{
     conn: conn,
     me: me,
     circle: circle
@@ -182,9 +212,11 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     {:ok, view, _html} = live(conn, "/feed/rss")
 
     html =
-      submit(view, @link, circle.id, %{"filter_include" => String.duplicate("x", 4_001)})
+      submit_rules(view, @link, circle.id, [
+        {"skip", "title", String.duplicate("x", 1_001)}
+      ])
 
-    assert html =~ "at most 4,000 bytes"
+    assert html =~ "at most 1,000 bytes"
     assert Subscriptions.list(me) == []
   end
 
@@ -196,10 +228,13 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     serve(File.read!(@rss_path), "application/rss+xml")
     {:ok, view, _html} = live(conn, "/feed/rss")
 
-    assert submit(view, @link, circle.id, %{
-             "as_bot" => "true",
-             "filter_include" => "Script"
-           }) =~ "Fetching that feed"
+    assert submit_rules(
+             view,
+             @link,
+             circle.id,
+             [{"include", "title", "Script"}],
+             %{"as_bot" => "true"}
+           ) =~ "Fetching that feed"
 
     assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
     sub = Subscriptions.get_by_link(me, @link)
@@ -207,7 +242,7 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
 
     {:ok, view2, _html} = live(conn, "/feed/rss")
 
-    assert submit(view2, @link, circle.id, %{"filter_include" => "Email"}) =~
+    assert submit_rules(view2, @link, circle.id, [{"include", "title", "Email"}]) =~
              "Fetching that feed"
 
     assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
@@ -218,10 +253,15 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     assert [
              %{
                "options" => %{"as_bot" => true},
-               "stage_options" => %{"filter" => %{"include" => ["Email"]}}
+               "stage_options" => %{
+                 "filter" => %{
+                   "rules" => [
+                     %{"action" => "include", "field" => "title", "value" => "Email"}
+                   ]
+                 }
+               }
              }
-           ] =
-             Subscriptions.sources(updated)
+           ] = Subscriptions.sources(updated)
 
     assert Bonfire.Federate.ActivityPub.Peered.list_by_canonical_uris(@entry_urls)
            |> Enum.map(& &1.canonical_uri)

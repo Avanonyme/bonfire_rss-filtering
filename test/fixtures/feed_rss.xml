@@ -12,6 +12,8 @@
       <content:encoded><![CDATA[<p>The body of the first post, with <a href="https://blog.example.local/one">a link in it</a>.</p>]]></content:encoded>
       <pubDate>Tue, 16 Jan 2024 09:30:00 +0000</pubDate>
       <dc:creator>Jo Writer</dc:creator>
+      <category>Technology</category>
+      <category>Science</category>
     </item>
     <item>
       <title>Email Dependencies &amp; Alerts</title>
@@ -19,6 +21,7 @@
       <guid isPermaLink="false">urn:uuid:4b5e8c2a-0d6e-4c66-9a0c-0b1d2e3f4a5b</guid>
       <description>&lt;p&gt;Second summary&lt;/p&gt;</description>
       <pubDate>Wed, 17 Jan 2024 12:00:00 EST</pubDate>
+      <category>Email</category>
     </item>
     <item>
       <title>Kept by its guid</title>

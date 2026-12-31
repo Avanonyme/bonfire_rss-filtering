@@ -252,7 +252,7 @@ defmodule Bonfire.Rss.Import do
     Filter.parse(options[@filter_key] || options["filter"])
   end
 
-  defp materialized_entries(dir, entries, %{include: [], exclude: []}, as_bot?, circle_ids) do
+  defp materialized_entries(dir, entries, %{rules: []}, as_bot?, circle_ids) do
     {Enum.map(entries, &entry_job(dir, &1, as_bot?, circle_ids)), 0, 0}
   end
 
@@ -460,7 +460,8 @@ defmodule Bonfire.Rss.Import do
       html: first_text(node, ["content|encoded", "description"]),
       summary: first_text(node, ["description"]),
       published_at: published_at(node, ["pubdate", "published", "updated"]),
-      author: plain_text(node, ["dc|creator", "author"])
+      author: plain_text(node, ["dc|creator", "author"]),
+      categories: categories(node)
     }
   end
 
@@ -471,8 +472,39 @@ defmodule Bonfire.Rss.Import do
       html: first_text(node, ["content", "summary"]),
       summary: first_text(node, ["summary"]),
       published_at: published_at(node, ["published", "updated"]),
-      author: plain_text(node, ["author > name", "author"])
+      author: plain_text(node, ["author > name", "author"]),
+      categories: categories(node)
     }
+  end
+
+  defp categories(node) do
+    node
+    |> Floki.find("category")
+    |> Enum.flat_map(&category_values/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq_by(&String.downcase/1)
+  end
+
+  defp category_values(node) do
+    attr_values =
+      for attr <- ["term", "label"],
+          value = node |> Floki.attribute(attr) |> List.first(),
+          is_binary(value) and value != "",
+          do: value
+
+    text =
+      case node |> Floki.text() do
+        "" -> nil
+        text -> text |> unmarshal_cdata() |> String.trim() |> non_empty()
+      end
+
+    case {attr_values, text} do
+      {[], nil} -> []
+      {[], text} -> [text]
+      {values, nil} -> values
+      {values, text} -> values ++ [text]
+    end
   end
 
   # A non-URL GUID identifies an entry but cannot locate its source page.

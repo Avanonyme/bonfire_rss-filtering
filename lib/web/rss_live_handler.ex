@@ -62,11 +62,29 @@ defmodule Bonfire.Rss.LiveHandler do
   defp chosen_circle_id(_user, _params), do: {:error, l("Choose a circle for this feed")}
 
   defp filter_rules(params) do
-    %{"include" => params["filter_include"], "exclude" => params["filter_exclude"]}
-    |> Filter.parse()
-    |> case do
-      {:ok, rules} -> {:ok, rules}
+    with {:ok, rules} <- submitted_rules(params),
+         {:ok, parsed} <- Filter.parse(%{"rules" => rules}) do
+      {:ok, parsed}
+    else
       {:error, reason} -> {:error, filter_error(reason)}
+    end
+  end
+
+  defp submitted_rules(params) do
+    actions = List.wrap(params["filter_actions"] || [])
+    fields = List.wrap(params["filter_fields"] || [])
+    values = List.wrap(params["filter_values"] || [])
+
+    if length(actions) == length(fields) and length(fields) == length(values) do
+      rules =
+        Enum.zip([actions, fields, values])
+        |> Enum.map(fn {action, field, value} ->
+          %{"action" => action, "field" => field, "value" => value}
+        end)
+
+      {:ok, rules}
+    else
+      {:error, :invalid_filter}
     end
   end
 
@@ -75,6 +93,12 @@ defmodule Bonfire.Rss.LiveHandler do
 
   defp filter_error(:too_many_phrases),
     do: l("Each filter field can have at most 50 phrases")
+
+  defp filter_error(:too_many_rules),
+    do: l("You can add at most 25 filter rules")
+
+  defp filter_error(:phrase_too_large),
+    do: l("Each rule phrase can be at most 1,000 bytes")
 
   defp filter_error(_reason), do: l("Those filter rules are not valid")
 

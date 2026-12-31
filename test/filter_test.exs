@@ -3,152 +3,200 @@ defmodule Bonfire.Rss.FilterTest do
 
   alias Bonfire.Rss.Filter
 
+  defp rule(action, field, value) do
+    %{"action" => action, "field" => field, "value" => value}
+  end
+
   describe "parse/1" do
-    test "treats missing or blank input as empty rules" do
-      assert Filter.parse(nil) == {:ok, %{include: [], exclude: []}}
-      assert Filter.parse(%{}) == {:ok, %{include: [], exclude: []}}
-
-      assert Filter.parse(%{"include" => nil, "exclude" => nil}) ==
-               {:ok, %{include: [], exclude: []}}
-
-      assert Filter.parse(%{"include" => "\r\n  \n", "exclude" => "   "}) ==
-               {:ok, %{include: [], exclude: []}}
+    test "treats missing or empty input as empty rules" do
+      assert Filter.parse(nil) == {:ok, %{rules: []}}
+      assert Filter.parse(%{}) == {:ok, %{rules: []}}
+      assert Filter.parse(%{"rules" => []}) == {:ok, %{rules: []}}
+      assert Filter.parse(%{"rules" => [rule("skip", "any", "  ")]}) == {:ok, %{rules: []}}
     end
 
-    test "splits lines, trims blanks, and dedupes case-insensitively keeping the first spelling" do
-      assert {:ok, %{include: ["Elixir", "Erlang"], exclude: ["Weekly News"]}} =
-               Filter.parse(%{
-                 "include" => "  Elixir \r\n\r\n elixir \n Erlang ",
-                 "exclude" => "Weekly News\nweekly news"
-               })
+    test "parses structured rules and ignores blank ones" do
+      assert Filter.parse(%{
+               "rules" => [
+                 rule("skip", "title", " sponsored "),
+                 rule("include", "category", "Tech"),
+                 rule("skip", "text", ""),
+                 rule("skip", "title", "SPONSORED")
+               ]
+             }) ==
+               {:ok,
+                %{
+                  rules: [
+                    %{action: :skip, field: :title, value: "sponsored"},
+                    %{action: :include, field: :category, value: "Tech"}
+                  ]
+                }}
     end
 
-    test "accepts persisted lists of phrases" do
-      assert Filter.parse(%{"include" => [" Elixir ", "", "elixir", "Erlang"]}) ==
-               {:ok, %{include: ["Elixir", "Erlang"], exclude: []}}
+    test "accepts the legacy include/exclude phrase map" do
+      assert Filter.parse(%{"include" => "Elixir\nErlang", "exclude" => ["Weekly"]}) ==
+               {:ok,
+                %{
+                  rules: [
+                    %{action: :include, field: :any, value: "Elixir"},
+                    %{action: :include, field: :any, value: "Erlang"},
+                    %{action: :skip, field: :any, value: "Weekly"}
+                  ]
+                }}
     end
 
-    test "rejects malformed rules" do
+    test "rejects malformed structured rules" do
       assert Filter.parse([]) == {:error, :invalid_filter}
       assert Filter.parse("text") == {:error, :invalid_filter}
-      assert Filter.parse(%{include: ["x"]}) == {:error, :invalid_filter}
-      assert Filter.parse(%{"include" => 123}) == {:error, :invalid_filter}
-      assert Filter.parse(%{"include" => ["ok", :bad]}) == {:error, :invalid_filter}
-      assert Filter.parse(%{"include" => "x", "other" => "y"}) == {:error, :invalid_filter}
+      assert Filter.parse(%{"rules" => "nope"}) == {:error, :invalid_filter}
+      assert Filter.parse(%{"rules" => [rule("hide", "title", "x")]}) == {:error, :invalid_filter}
+      assert Filter.parse(%{"rules" => [rule("skip", "body", "x")]}) == {:error, :invalid_filter}
+      assert Filter.parse(%{"rules" => [rule("skip", "title", 1)]}) == {:error, :invalid_filter}
+      assert Filter.parse(%{"rules" => [%{action: "skip"}]}) == {:error, :invalid_filter}
+
+      assert Filter.parse(%{"rules" => [rule("skip", "title", "x")], "extra" => 1}) ==
+               {:error, :invalid_filter}
     end
 
-    test "enforces the byte and phrase caps" do
-      assert {:ok, _} = Filter.parse(%{"include" => String.duplicate("a", 4_000)})
+    test "enforces the rule and phrase caps" do
+      rules = Enum.map(1..25, &rule("skip", "any", "phrase #{&1}"))
+      assert {:ok, %{rules: kept}} = Filter.parse(%{"rules" => rules})
+      assert length(kept) == 25
+
+      too_many = Enum.map(1..26, &rule("skip", "any", "phrase #{&1}"))
+      assert Filter.parse(%{"rules" => too_many}) == {:error, :too_many_rules}
+
+      assert {:ok, _} =
+               Filter.parse(%{"rules" => [rule("skip", "any", String.duplicate("x", 1_000))]})
+
+      assert Filter.parse(%{"rules" => [rule("skip", "any", String.duplicate("x", 1_001))]}) ==
+               {:error, :phrase_too_large}
+    end
+
+    test "keeps legacy limits and rejects malformed rules" do
+      assert Filter.parse(%{include: ["x"]}) == {:error, :invalid_filter}
+      assert Filter.parse(%{"include" => 123}) == {:error, :invalid_filter}
 
       assert Filter.parse(%{"include" => String.duplicate("a", 4_001)}) ==
                {:error, :filter_too_large}
 
-      fifty = Enum.map_join(1..50, "\n", &"phrase #{&1}")
-      assert {:ok, %{include: [_ | _]}} = Filter.parse(%{"include" => fifty})
-
-      fifty_one = Enum.map_join(1..51, "\n", &"phrase #{&1}")
-
-      assert Filter.parse(%{"include" => fifty_one}) == {:error, :too_many_phrases}
-
-      assert Filter.parse(%{"include" => Enum.map(1..51, &"phrase #{&1}")}) ==
+      assert Filter.parse(%{"include" => Enum.map_join(1..51, "\n", &"phrase #{&1}")}) ==
                {:error, :too_many_phrases}
-
-      long_phrase = String.duplicate("x", 250)
-      assert {:ok, %{include: [^long_phrase]}} = Filter.parse(%{"include" => long_phrase})
     end
   end
 
   describe "stage_options/1" do
-    test "stores only non-empty rules with JSON-safe string keys" do
-      empty = %{include: [], exclude: []}
-      assert Filter.stage_options(empty) == []
+    test "stores non-empty rules with JSON-safe keys and omits empty rules" do
+      assert Filter.stage_options(%{rules: []}) == []
 
-      rules = %{include: ["Elixir"], exclude: ["Weekly"]}
-
-      assert Filter.stage_options(rules) == [
-               filter: %{"include" => ["Elixir"], "exclude" => ["Weekly"]}
-             ]
+      assert Filter.stage_options(%{
+               rules: [%{action: :skip, field: :title, value: "Sponsored"}]
+             }) ==
+               [filter: %{"rules" => [rule("skip", "title", "Sponsored")]}]
     end
   end
 
   describe "decision/2" do
     test "imports everything when no rules are set" do
-      assert Filter.decision(%{include: [], exclude: []}, %{title: "Anything"}) == :import
+      assert Filter.decision(%{rules: []}, %{title: "Anything"}) == :import
     end
 
-    test "matches include phrases on any field, ignoring case" do
-      rules = %{include: ["elixir", "erlang"], exclude: []}
-
-      for entry <- [
-            %{title: "Elixir Weekly"},
-            %{author: "ERLANG fan"},
-            %{url: "https://example.com/elixir"},
-            %{summary: "<p>Learn Elixir</p>"},
-            %{html: "<p>Erlang &amp; friends</p>"}
-          ] do
-        assert Filter.decision(rules, entry) == :import
-      end
-
-      assert Filter.decision(rules, %{title: "News"}) == {:skip, :not_included}
-    end
-
-    test "exclude wins over include" do
-      rules = %{include: ["elixir"], exclude: ["weekly"]}
+    test "skip wins over include, and include rules are ORed" do
+      rules = %{
+        rules: [
+          %{action: :include, field: :any, value: "elixir"},
+          %{action: :include, field: :title, value: "erlang"},
+          %{action: :skip, field: :title, value: "weekly"}
+        ]
+      }
 
       assert Filter.decision(rules, %{title: "Elixir Weekly"}) == {:skip, :excluded}
       assert Filter.decision(rules, %{title: "Elixir News"}) == :import
-
-      assert Filter.decision(%{include: [], exclude: ["weekly"]}, %{title: "Weekly"}) ==
-               {:skip, :excluded}
+      assert Filter.decision(rules, %{title: "Erlang News"}) == :import
+      assert Filter.decision(rules, %{title: "Python News"}) == {:skip, :not_included}
     end
 
-    test "strips markup from summary and html, decoding entities once" do
-      assert Filter.decision(%{include: ["fish & chips"], exclude: []}, %{
-               summary: "<p>Fish &amp; Chips</p>"
-             }) ==
-               :import
+    test "matches each field separately, ignoring case" do
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :title, value: "elixir"}]},
+               %{title: "Elixir Weekly"}
+             ) == :import
 
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :author, value: "jo writer"}]},
+               %{author: "Jo Writer"}
+             ) == :import
+
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :link, value: "example.com/path"}]},
+               %{url: "https://Example.com/Path?x=1"}
+             ) == :import
+
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :category, value: "tech"}]},
+               %{categories: ["Technology", "Science"]}
+             ) == :import
+
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :category, value: "email"}]},
+               %{categories: ["Technology"]}
+             ) == {:skip, :not_included}
+
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :category, value: "science"}]},
+               %{categories: nil}
+             ) == {:skip, :not_included}
+    end
+
+    test "any field includes categories and stripped text" do
+      rules = %{rules: [%{action: :include, field: :any, value: "science"}]}
+      assert Filter.decision(rules, %{categories: ["Science"]}) == :import
+
+      rules = %{rules: [%{action: :include, field: :text, value: "fish & chips"}]}
+      assert Filter.decision(rules, %{summary: "<p>Fish &amp; Chips</p>"}) == :import
+    end
+
+    test "strips markup from text, decoding entities once" do
+      rules = %{rules: [%{action: :include, field: :text, value: "at&t"}]}
       html = "<p>AT&amp;amp;T</p>"
+      assert Filter.decision(rules, %{html: html}) == {:skip, :not_included}
 
-      assert Filter.decision(%{include: ["at&t"], exclude: []}, %{html: html}) ==
-               {:skip, :not_included}
+      rules = %{rules: [%{action: :include, field: :text, value: "at&amp;t"}]}
+      assert Filter.decision(rules, %{html: html}) == :import
 
-      assert Filter.decision(%{include: ["at&amp;t"], exclude: []}, %{html: html}) == :import
-
-      assert Filter.decision(%{include: ["<p>"], exclude: []}, %{html: "<p>Fish</p>"}) ==
-               {:skip, :not_included}
+      rules = %{rules: [%{action: :include, field: :text, value: "<p>"}]}
+      assert Filter.decision(rules, %{html: "<p>Fish</p>"}) == {:skip, :not_included}
     end
 
-    test "does not strip or decode title, author, or url" do
-      assert Filter.decision(%{include: ["at&t"], exclude: []}, %{title: "AT&amp;T"}) ==
-               {:skip, :not_included}
+    test "does not strip or decode title, author, category, or link" do
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :title, value: "at&t"}]},
+               %{title: "AT&amp;T"}
+             ) == {:skip, :not_included}
 
-      assert Filter.decision(%{include: ["at&amp;t"], exclude: []}, %{title: "AT&amp;T"}) ==
-               :import
-
-      assert Filter.decision(%{include: ["example.com/path"], exclude: []}, %{
-               url: "https://Example.com/Path?x=1"
-             }) ==
-               :import
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :title, value: "at&amp;t"}]},
+               %{title: "AT&amp;T"}
+             ) == :import
     end
 
-    test "a phrase cannot span two fields" do
-      assert Filter.decision(%{include: ["alpha beta"], exclude: []}, %{
-               title: "alpha",
-               summary: "<p>beta</p>"
-             }) ==
-               {:skip, :not_included}
+    test "a phrase cannot span two fields or two categories" do
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :any, value: "alpha beta"}]},
+               %{title: "alpha", summary: "<p>beta</p>"}
+             ) == {:skip, :not_included}
+
+      assert Filter.decision(
+               %{rules: [%{action: :include, field: :category, value: "tech news"}]},
+               %{categories: ["Tech", "News"]}
+             ) == {:skip, :not_included}
     end
 
-    test "nil fields are empty" do
-      assert Filter.decision(%{include: ["x"], exclude: []}, %{
-               title: nil,
-               summary: nil,
-               html: nil,
-               author: nil,
-               url: nil
-             }) ==
-               {:skip, :not_included}
+    test "legacy rules evaluate as any-field rules" do
+      {:ok, rules} = Filter.parse(%{"include" => "Elixir", "exclude" => "Weekly"})
+      assert Filter.decision(rules, %{title: "Elixir News"}) == :import
+      assert Filter.decision(rules, %{title: "Elixir Weekly"}) == {:skip, :excluded}
+      assert Filter.decision(rules, %{title: "Python"}) == {:skip, :not_included}
     end
   end
 end
