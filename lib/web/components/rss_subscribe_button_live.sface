@@ -52,46 +52,50 @@
       {l("No rules: everything in the feed is imported.")}
     </p>
     <template x-for="(rule, index) in rules" :key="index">
-      <div class="flex w-full flex-col gap-1 rounded-box border border-divider p-2 sm:flex-row sm:items-center">
-        <select
-          name="filter_actions[]"
-          x-model="rules[index].action"
-          class="select select-sm select-bordered"
-          aria-label={l("Rule action")}
-        >
-          <option value="skip">{l("Skip")}</option>
-          <option value="include">{l("Only import")}</option>
-        </select>
-        <select
-          name="filter_fields[]"
-          x-model="rules[index].field"
-          class="select select-sm select-bordered"
-          aria-label={l("Rule field")}
-        >
-          <option value="any">{l("Anywhere")}</option>
-          <option value="title">{l("Title")}</option>
-          <option value="text">{l("Text")}</option>
-          <option value="author">{l("Author")}</option>
-          <option value="link">{l("Link")}</option>
-          <option value="category">{l("Category")}</option>
-        </select>
-        <span class="text-xs text-base-content/70">{l("contains")}</span>
-        <input
-          type="text"
-          name="filter_values[]"
-          x-model="rules[index].value"
-          class="input input-sm input-bordered w-full flex-1"
-          placeholder={l("e.g. sponsored, elixir, /promo/")}
-          aria-label={l("Rule phrase")}
-        />
-        <button
-          type="button"
-          @click="rules.splice(index, 1)"
-          class="btn btn-sm btn-square"
-          aria-label={l("Remove rule")}
-        >
-          <#Icon iconify="ph:x" class="size-4" />
-        </button>
+      <div class="flex w-full min-w-0 flex-col gap-2 rounded-box border border-divider p-2">
+        <div class="flex w-full min-w-0 items-center gap-2">
+          <select
+            name="filter_actions[]"
+            x-model="rules[index].action"
+            class="select select-sm select-bordered min-w-0 flex-1"
+            aria-label={l("Rule action")}
+          >
+            <option value="skip">{l("Skip")}</option>
+            <option value="include">{l("Only import")}</option>
+          </select>
+          <select
+            name="filter_fields[]"
+            x-model="rules[index].field"
+            class="select select-sm select-bordered min-w-0 flex-1"
+            aria-label={l("Rule field")}
+          >
+            <option value="any">{l("Anywhere")}</option>
+            <option value="title">{l("Title")}</option>
+            <option value="text">{l("Text")}</option>
+            <option value="author">{l("Author")}</option>
+            <option value="link">{l("Link")}</option>
+            <option value="category">{l("Category")}</option>
+          </select>
+          <button
+            type="button"
+            @click="rules.splice(index, 1)"
+            class="btn btn-sm btn-square shrink-0"
+            aria-label={l("Remove rule")}
+          >
+            <#Icon iconify="ph:x" class="size-4" />
+          </button>
+        </div>
+        <label class="flex w-full min-w-0 items-center gap-2">
+          <span class="shrink-0 text-xs text-base-content/70">{l("contains")}</span>
+          <input
+            type="text"
+            name="filter_values[]"
+            x-model="rules[index].value"
+            class="input input-sm input-bordered min-w-0 w-full flex-1"
+            placeholder={l("e.g. sponsored, elixir, /promo/")}
+            aria-label={l("Rule phrase")}
+          />
+        </label>
       </div>
     </template>
     <p class="text-xs text-base-content/70">
