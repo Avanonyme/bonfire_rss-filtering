@@ -223,7 +223,12 @@ defmodule Bonfire.Rss.ImportTest do
       enriched =
         RssImport.add_details(%{
           entries: [
-            %{title: "Elixir concurrency guide", url: nil, author: nil, categories: ["Technology"]},
+            %{
+              title: "Elixir concurrency guide",
+              url: nil,
+              author: nil,
+              categories: ["Technology"]
+            },
             %{title: "Elixir concurrency tips", url: nil, author: nil, categories: []}
           ]
         })

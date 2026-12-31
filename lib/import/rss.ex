@@ -169,7 +169,9 @@ defmodule Bonfire.Rss.Import do
 
     if missing_author? or missing_categories? do
       case article_details(url) do
-        nil -> entry
+        nil ->
+          entry
+
         details ->
           entry
           |> put_missing_author(details.author, missing_author?)
