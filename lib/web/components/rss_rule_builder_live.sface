@@ -1,4 +1,9 @@
-<div x-data={"{ rules: #{@rules_json} }"} class="flex w-full flex-col gap-2">
+<div
+  id={@id}
+  x-data={"{ rules: #{@rules_json} }"}
+  x-on:add-rss-rule.window={"if ($event.detail.target === '#{@id}') rules.push($event.detail.rule)"}
+  class="flex w-full flex-col gap-2"
+>
   <div class="flex items-center justify-between gap-2">
     <span class="text-sm font-medium">{l("Filter rules")}</span>
     <button

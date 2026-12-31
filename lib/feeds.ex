@@ -163,6 +163,22 @@ defmodule Bonfire.Rss.Feeds do
     end
   end
 
+  @doc "Fetches recent entries for an existing subscription without staging anything."
+  def preview(subscription) do
+    case Subscriptions.data(subscription)["link"] do
+      link when is_binary(link) and link != "" -> Bonfire.Rss.Import.preview(link)
+      _ -> error(l("Feed not found"))
+    end
+  end
+
+  @doc "Queues one immediately scheduled fetch for a person's RSS subscription."
+  def sync_now(user, id) do
+    with %{} = subscription <- get(user, id) || error(l("Feed not found")),
+         {:ok, _} <- Subscriptions.sync_now(subscription) do
+      :ok
+    end
+  end
+
   @doc "Stops syncing a person's RSS subscription; already imported posts stay."
   def stop(user, id) do
     with %{} = subscription <- get(user, id) || error(l("Feed not found")) do

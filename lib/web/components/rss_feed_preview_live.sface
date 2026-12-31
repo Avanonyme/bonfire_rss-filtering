@@ -1,0 +1,61 @@
+<div class="flex w-full flex-col gap-2 rounded-box bg-base-200/40 p-2" data-role="rss_preview">
+  <p class="text-sm font-medium">{l("Recent entries — click + to add editable rules")}</p>
+  {#if e(@preview, :error, nil)}
+    <p class="text-sm text-error">{e(@preview, :error, nil)}</p>
+  {#else}
+    <p :if={e(@preview, :entries, []) == []} class="text-xs text-base-content/70">
+      {l("No entries found in this feed.")}
+    </p>
+    <div
+      :for={entry <- e(@preview, :entries, [])}
+      class="flex flex-col gap-1 border-t-hair border-divider pt-2 first:border-t-0 first:pt-0"
+      data-role="rss_preview_entry"
+    >
+      <div class="break-words text-sm">
+        {e(entry, :title, nil) || e(entry, :url, nil) || l("Untitled entry")}
+      </div>
+      <div class="flex flex-wrap gap-1 text-xs text-base-content/70">
+        <span :if={e(entry, :author, nil)}>{e(entry, :author, nil)}</span>
+        <span :if={e(entry, :url, nil)} class="break-all">{e(entry, :url, nil)}</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-1">
+        <button
+          :if={is_binary(e(entry, :title, nil)) and e(entry, :title, nil) != ""}
+          type="button"
+          class="btn btn-xs btn-soft"
+          data-rule-builder={@rule_builder}
+          data-action="skip"
+          data-field="title"
+          data-value={e(entry, :title, nil)}
+          x-on:click={"$dispatch('add-rss-rule', { target: $el.dataset.ruleBuilder, rule: { action: $el.dataset.action, field: $el.dataset.field, value: $el.dataset.value } })"}
+        >
+          {l("+ Title rule")}
+        </button>
+        <button
+          :if={is_binary(e(entry, :author, nil)) and e(entry, :author, nil) != ""}
+          type="button"
+          class="btn btn-xs btn-soft"
+          data-rule-builder={@rule_builder}
+          data-action="skip"
+          data-field="author"
+          data-value={e(entry, :author, nil)}
+          x-on:click={"$dispatch('add-rss-rule', { target: $el.dataset.ruleBuilder, rule: { action: $el.dataset.action, field: $el.dataset.field, value: $el.dataset.value } })"}
+        >
+          {l("+ Author rule")}
+        </button>
+        <button
+          :for={category <- e(entry, :categories, [])}
+          type="button"
+          class="btn btn-xs btn-soft"
+          data-rule-builder={@rule_builder}
+          data-action="skip"
+          data-field="category"
+          data-value={category}
+          x-on:click={"$dispatch('add-rss-rule', { target: $el.dataset.ruleBuilder, rule: { action: $el.dataset.action, field: $el.dataset.field, value: $el.dataset.value } })"}
+        >
+          {l("+ Category: %{name}", name: category)}
+        </button>
+      </div>
+    </div>
+  {/if}
+</div>

@@ -1,0 +1,40 @@
+<div class="flex w-full flex-col gap-2" data-role="rss_feed_tools">
+  <div class="flex flex-wrap items-center gap-2">
+    {#if @feed_id}
+      <button
+        type="button"
+        class="btn btn-sm btn-soft"
+        phx-click="preview"
+        phx-target={@myself}
+        phx-value-id={@feed_id}
+      >
+        {l("Fetch recent titles")}
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-soft"
+        phx-click="sync"
+        phx-target={@myself}
+        phx-value-id={@feed_id}
+      >
+        {l("Sync now")}
+      </button>
+    {#else}
+      <button
+        type="button"
+        class="btn btn-sm btn-soft"
+        phx-click="preview"
+        phx-target={@myself}
+        x-bind:phx-value-link="link"
+      >
+        {l("Fetch recent titles")}
+      </button>
+    {/if}
+  </div>
+  {#if @sync_status}
+    <p class={sync_status_class(@sync_status)}>{sync_status_text(@sync_status)}</p>
+  {/if}
+  {#if @preview}
+    <Bonfire.Rss.Web.RssFeedPreviewLive preview={@preview} rule_builder={@rule_builder} />
+  {/if}
+</div>

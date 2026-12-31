@@ -116,6 +116,33 @@ defmodule Bonfire.Rss.Import do
   end
 
   @doc """
+  Fetches a feed link and returns its title and up to 20 recent entries without staging or importing anything.
+  """
+  def preview(link) when is_binary(link) do
+    with {:ok, url} <- feed_url(link),
+         {:ok, body} <- fetch(url),
+         {:ok, feed} <- parse(body) do
+      {:ok,
+       %{
+         title: feed[:title],
+         entries:
+           feed.entries
+           |> Enum.filter(&importable?/1)
+           |> Enum.take(20)
+           |> Enum.map(fn entry ->
+             %{
+               title: entry[:title],
+               url: entry[:url],
+               author: entry[:author],
+               categories: entry[:categories] || [],
+               published_at: entry[:published_at]
+             }
+           end)
+       }}
+    end
+  end
+
+  @doc """
   Parses the feed file at `path` and stages it as `stage_link/2` does.
   """
   @impl true

@@ -307,6 +307,19 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     refute html =~ "0 items imported"
     assert has_element?(view2, "[data-role=rss_feed] button[aria-label='Edit feed']")
 
+    preview_button =
+      view2
+      |> element("button[phx-click='preview'][phx-value-id='#{sub.id}']")
+
+    render_click(preview_button)
+    preview_html = render(view2)
+    assert preview_html =~ "Script Dependencies"
+    assert preview_html =~ "Technology"
+    assert preview_html =~ ~s(data-rule-builder="rss-edit-rules-#{sub.id}")
+
+    sync_button = element(view2, "button[phx-click='sync'][phx-value-id='#{sub.id}']")
+    assert render_click(sync_button) =~ "Sync queued"
+
     {:ok, other_circle} = Circles.create(me, %{named: %{name: "Other circle"}})
 
     assert render_submit(view2, "Bonfire.Rss:update_feed", %{

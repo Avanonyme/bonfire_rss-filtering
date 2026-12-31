@@ -1,5 +1,6 @@
+<div class="contents">
 <Dropdown
-  id={@id || "rss-feed-menu"}
+  id="rss-feed-menu"
   position="bottom-end"
   close_on_select
   trigger_class="!w-auto tooltip tooltip-left btn btn-ghost btn-square btn-sm shrink-0 p-0 [@media(pointer:coarse)]:size-11"
@@ -28,15 +29,22 @@
           "Paste the address of an RSS or Atom feed. Its new posts are imported here, tagged #rss, and only visible to the circle you choose (and to you)."
         )}
       </p>
-      <input
-        type="url"
-        name="link"
-        required
-        autocomplete="off"
-        placeholder={l("https://example.com/feed.xml")}
-        aria-label={l("Feed address")}
-        class="w-full input input-bordered"
-      />
+      <div x-data="{ link: '' }" class="flex w-full flex-col gap-2">
+        <input
+          type="url"
+          name="link"
+          required
+          autocomplete="off"
+          placeholder={l("https://example.com/feed.xml")}
+          aria-label={l("Feed address")}
+          class="w-full input input-bordered"
+          x-model="link"
+        />
+        <Bonfire.Rss.Web.RssFeedPreviewButtonLive
+          id="rss-preview-new"
+          rule_builder="rss-add-rules"
+        />
+      </div>
       <label class="w-full form-control">
         <span class="text-sm label-text">{l("Circle that can see its posts")}</span>
         <select
@@ -126,6 +134,11 @@
               </select>
             </label>
             <Bonfire.Rss.Web.RssRuleBuilderLive id={"rss-edit-rules-#{feed.id}"} rules={feed.rules} />
+            <Bonfire.Rss.Web.RssFeedPreviewButtonLive
+              id={"rss-preview-#{feed.id}"}
+              feed_id={feed.id}
+              rule_builder={"rss-edit-rules-#{feed.id}"}
+            />
             <label class="flex items-center gap-2 text-sm cursor-pointer">
               <input
                 type="checkbox"
@@ -162,3 +175,4 @@
     </Bonfire.UI.Common.OpenModalLive>
   </li>
 </Dropdown>
+</div>

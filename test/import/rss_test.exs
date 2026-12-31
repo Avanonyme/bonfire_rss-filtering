@@ -155,6 +155,25 @@ defmodule Bonfire.Rss.ImportTest do
       assert message =~ "not a link to an RSS or Atom feed"
     end
 
+    test "preview fetches recent titles and categories without staging a feed" do
+      serve(File.read!(@rss_path), "application/rss+xml")
+
+      assert {:ok, %{title: "Example & Co feed", entries: entries}} = RssImport.preview(@link)
+      assert length(entries) == 3
+
+      assert Enum.map(entries, & &1.title) == [
+               "Script Dependencies & Third Parties",
+               "Email Dependencies & Alerts",
+               "Kept by its guid"
+             ]
+
+      assert hd(entries).categories == ["Technology", "Science"]
+      assert hd(entries).url == "https://blog.example.local/script-dependencies"
+
+      assert {:error, message} = RssImport.preview("not a link")
+      assert message =~ "not a link to an RSS or Atom feed"
+    end
+
     test "staging a link requires a circle" do
       assert {:error, message} = RssImport.stage_link(@link)
       assert message =~ "circle"
