@@ -106,6 +106,11 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     assert has_element?(view, "[data-role=rss_manage_feeds]")
     assert has_element?(view, "[data-role=rss_export_feeds]")
     assert has_element?(view, @open_button)
+    assert html =~ ~s(iconify="ph:gear-six-duotone")
+    assert html =~ ~s(iconify="ph:plus-circle-duotone")
+    refute html =~ "⚙"
+    refute html =~ "➕"
+    refute html =~ "📤"
   end
 
   describe "exporting a circle's feed" do
@@ -435,7 +440,8 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     preview_html = render(view2)
     assert preview_html =~ "Script Dependencies"
     assert preview_html =~ "Technology"
-    assert preview_html =~ "+ Category rule"
+    assert preview_html =~ "+ Category: Technology"
+    refute preview_html =~ "+ Category rule"
     assert preview_html =~ ~s(data-rule-builder="rss-edit-rules-#{sub.id}")
 
     sync_button = element(view2, "button[phx-click='sync'][phx-value-id='#{sub.id}']")
@@ -473,6 +479,56 @@ defmodule Bonfire.Rss.Web.SubscribeTest do
     assert circle_id == other_circle.id
     render_submit(view2, "Bonfire.Rss:delete_feed", %{"id" => sub.id})
     assert Subscriptions.get_by_link(me, @link) == nil
+  end
+
+  test "fetching authors from a preview also reads article categories", %{
+    conn: conn,
+    me: me,
+    circle: circle
+  } do
+    article =
+      ~s(<html><head><script type="application/ld+json">{"@type":"NewsArticle","author":{"@type":"Person","name":"Jane Doe"},"articleSection":"Société"}</script></head></html>)
+
+    Tesla.Mock.mock(fn
+      %{url: @link} ->
+        %Tesla.Env{
+          status: 200,
+          headers: [{"content-type", "application/rss+xml"}],
+          body: File.read!(@rss_path)
+        }
+
+      %{url: url} when url in @entry_urls ->
+        %Tesla.Env{status: 200, headers: [{"content-type", "text/html"}], body: article}
+
+      _ ->
+        %Tesla.Env{status: 404, body: ""}
+    end)
+
+    {:ok, view, _html} = live(conn, "/feed/rss")
+    assert submit(view, @link, circle.id) =~ "Fetching that feed"
+    assert %{success: _, failure: 0} = Oban.drain_queue(queue: :import, with_recursion: true)
+    sub = Subscriptions.get_by_link(me, @link)
+
+    {:ok, view2, _html} = live(conn, "/feed/rss")
+    view2 |> element("[data-role=rss_manage_feeds]") |> render_click()
+
+    view2
+    |> element("button[phx-click='preview'][phx-value-id='#{sub.id}']")
+    |> render_click()
+
+    preview_html = render(view2)
+    refute preview_html =~ "Jane Doe"
+    refute preview_html =~ "Société"
+
+    fetch_html =
+      view2
+      |> element("button[phx-click='fetch_authors'][phx-value-id='#{sub.id}']")
+      |> render_click()
+
+    assert fetch_html =~ "Jane Doe"
+    assert fetch_html =~ "Société"
+    assert fetch_html =~ "+ Category: Société"
+    refute fetch_html =~ ~s(data-field="category" data-value="")
   end
 
   test "a feed's address is kept as the person's subscription, and its entries show in the :rss feed",

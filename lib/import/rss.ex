@@ -23,6 +23,7 @@ defmodule Bonfire.Rss.Import do
   @feed_types ["application/rss+xml", "application/atom+xml"]
   # Keeps the persisted option atom loaded before sync resolves stage options.
   @filter_key :filter
+  @stop_words ~w(the and for with from that this les des une dans pour sur aux est avec qui que pas par plus mais ses son leur leurs nos vos notre votre)
 
   @months %{
     "jan" => 1,
@@ -122,33 +123,32 @@ defmodule Bonfire.Rss.Import do
     with {:ok, url} <- feed_url(link),
          {:ok, body} <- fetch(url),
          {:ok, feed} <- parse(body) do
-      {:ok,
-       %{
-         title: feed[:title],
-         entries:
-           feed.entries
-           |> Enum.filter(&importable?/1)
-           |> Enum.take(20)
-           |> Enum.map(fn entry ->
-             %{
-               title: entry[:title],
-               url: entry[:url],
-               author: entry[:author],
-               categories: entry[:categories] || [],
-               published_at: entry[:published_at]
-             }
-           end)
-       }}
+      entries =
+        feed.entries
+        |> Enum.filter(&importable?/1)
+        |> Enum.take(20)
+        |> Enum.map(fn entry ->
+          %{
+            title: entry[:title],
+            url: entry[:url],
+            author: entry[:author],
+            categories: entry[:categories] || [],
+            published_at: entry[:published_at]
+          }
+        end)
+        |> infer_missing_categories()
+
+      {:ok, %{title: feed[:title], entries: entries}}
     end
   end
 
   @doc """
-  Fetches article pages for preview entries missing an author and extracts the author name from page metadata.
+  Fetches article pages for preview entries missing an author or category and extracts both from page metadata; entries still without a category borrow the nearest neighbor's category.
   """
-  def add_authors(%{entries: entries} = preview) when is_list(entries) do
+  def add_details(%{entries: entries} = preview) when is_list(entries) do
     enriched =
       entries
-      |> Task.async_stream(&author_for_preview_entry/1,
+      |> Task.async_stream(&details_for_preview_entry/1,
         max_concurrency: 4,
         timeout: 10_000,
         on_timeout: :kill_task
@@ -158,24 +158,41 @@ defmodule Bonfire.Rss.Import do
         {{:ok, %{} = entry}, _original} -> entry
         {_, original} -> original
       end)
+      |> infer_missing_categories()
 
     Map.put(preview, :entries, enriched)
   end
 
-  defp author_for_preview_entry(%{author: author} = entry)
-       when is_binary(author) and author != "",
-       do: entry
+  defp details_for_preview_entry(%{url: url} = entry) when is_binary(url) and url != "" do
+    missing_author? = not present_text?(entry[:author])
+    missing_categories? = not present_categories?(entry[:categories])
 
-  defp author_for_preview_entry(%{url: url} = entry) when is_binary(url) do
-    case article_author(url) do
-      nil -> entry
-      author -> Map.put(entry, :author, author)
+    if missing_author? or missing_categories? do
+      case article_details(url) do
+        nil -> entry
+        details ->
+          entry
+          |> put_missing_author(details.author, missing_author?)
+          |> put_missing_categories(details.categories, missing_categories?)
+      end
+    else
+      entry
     end
   end
 
-  defp author_for_preview_entry(entry), do: entry
+  defp details_for_preview_entry(entry), do: entry
 
-  defp article_author(url) do
+  defp put_missing_author(entry, author, true) when is_binary(author) and author != "",
+    do: Map.put(entry, :author, author)
+
+  defp put_missing_author(entry, _author, _missing?), do: entry
+
+  defp put_missing_categories(entry, [_ | _] = categories, true),
+    do: Map.put(entry, :categories, categories)
+
+  defp put_missing_categories(entry, _categories, _missing?), do: entry
+
+  defp article_details(url) do
     with {:ok, %{status: 200, body: body}} when is_binary(body) <-
            Bonfire.Common.HTTP.get(
              url,
@@ -185,21 +202,26 @@ defmodule Bonfire.Rss.Import do
              adapter: [recv_timeout: 5_000, connect_timeout: 3_000]
            ),
          {:ok, doc} <- Floki.parse_document(body) do
-      json_ld_author(doc) || meta_author(doc)
+      json = json_ld_data(doc)
+
+      %{
+        author: author_from_json(json) || meta_author(doc),
+        categories: article_categories(doc, json)
+      }
     else
       _ -> nil
     end
   end
 
-  defp json_ld_author(doc) do
+  defp json_ld_data(doc) do
     doc
     |> Floki.find("script[type='application/ld+json']")
-    |> Enum.find_value(fn script ->
+    |> Enum.flat_map(fn script ->
       with text when is_binary(text) <- Floki.text(script, js: true),
            {:ok, data} <- Jason.decode(text) do
-        author_from_json(data)
+        List.wrap(data)
       else
-        _ -> nil
+        _ -> []
       end
     end)
   end
@@ -235,6 +257,58 @@ defmodule Bonfire.Rss.Import do
     end
   end
 
+  defp article_categories(doc, json) do
+    case category_from_json(json) do
+      nil -> meta_section_categories(doc)
+      categories -> categories
+    end
+  end
+
+  defp category_from_json(data) when is_list(data),
+    do: Enum.find_value(data, &category_from_json/1)
+
+  defp category_from_json(%{"@graph" => graph}) when is_list(graph),
+    do: Enum.find_value(graph, &category_from_json/1)
+
+  defp category_from_json(%{"articleSection" => section} = data) do
+    if article_json?(data), do: present_section_names(section)
+  end
+
+  defp category_from_json(_), do: nil
+
+  defp present_section_names(section) do
+    case section_names(section) do
+      [] -> nil
+      names -> names
+    end
+  end
+
+  defp section_names(section) when is_binary(section) do
+    case section |> String.trim() |> non_empty() do
+      nil -> []
+      name -> [name]
+    end
+  end
+
+  defp section_names(section) when is_list(section), do: Enum.flat_map(section, &section_names/1)
+  defp section_names(%{"name" => name}), do: section_names(name)
+  defp section_names(_), do: []
+
+  defp meta_section_categories(doc) do
+    doc
+    |> Floki.find("meta")
+    |> Enum.flat_map(fn tag ->
+      names =
+        Floki.attribute(tag, "name") ++
+          Floki.attribute(tag, "property") ++ Floki.attribute(tag, "itemprop")
+
+      if Enum.any?(names, &(&1 in ["article:section", "rc.section", "section"])),
+        do: tag |> Floki.attribute("content") |> List.first() |> section_names(),
+        else: []
+    end)
+    |> Enum.uniq_by(&String.downcase/1)
+  end
+
   defp meta_author(doc) do
     doc
     |> Floki.find("meta")
@@ -247,6 +321,69 @@ defmodule Bonfire.Rss.Import do
         do: tag |> Floki.attribute("content") |> List.first() |> author_name()
     end)
   end
+
+  defp infer_missing_categories(entries) do
+    known = Enum.filter(entries, &present_categories?(&1[:categories]))
+
+    if known == [] do
+      entries
+    else
+      Enum.map(entries, &infer_category(&1, known))
+    end
+  end
+
+  defp infer_category(entry, known) do
+    if present_categories?(entry[:categories]) do
+      entry
+    else
+      case nearest_category(entry, known) do
+        nil -> entry
+        category -> Map.put(entry, :categories, [category])
+      end
+    end
+  end
+
+  defp nearest_category(entry, known) do
+    tokens = title_tokens(entry[:title])
+
+    if MapSet.size(tokens) == 0 do
+      nil
+    else
+      known
+      |> Enum.map(fn candidate ->
+        {similarity(tokens, title_tokens(candidate[:title])), candidate}
+      end)
+      |> Enum.max_by(&elem(&1, 0), fn -> nil end)
+      |> case do
+        {score, %{categories: [category | _]}} when score > 0 -> category
+        _ -> nil
+      end
+    end
+  end
+
+  defp title_tokens(title) when is_binary(title) do
+    title
+    |> String.downcase()
+    |> then(&Regex.scan(~r/[\p{L}\p{N}]+/u, &1, capture: :first))
+    |> List.flatten()
+    |> Enum.reject(&(String.length(&1) < 3 or &1 in @stop_words))
+    |> MapSet.new()
+  end
+
+  defp title_tokens(_), do: MapSet.new()
+
+  defp similarity(left, right) do
+    union = MapSet.union(left, right) |> MapSet.size()
+
+    if union == 0,
+      do: 0.0,
+      else: MapSet.intersection(left, right) |> MapSet.size() |> Kernel./(union)
+  end
+
+  defp present_text?(value) when is_binary(value), do: String.trim(value) != ""
+  defp present_text?(_), do: false
+  defp present_categories?(value) when is_list(value) and value != [], do: true
+  defp present_categories?(_), do: false
 
   @doc """
   Parses the feed file at `path` and stages it as `stage_link/2` does.

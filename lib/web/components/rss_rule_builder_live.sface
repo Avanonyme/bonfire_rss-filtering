@@ -1,7 +1,7 @@
 <div
   id={@id}
   x-data={"{ rules: #{@rules_json} }"}
-  x-on:add-rss-rule.window={"if ($event.detail.target === '#{@id}') rules.push($event.detail.rule)"}
+  x-on:add-rss-rule.window={"if ($event.detail.target === '#{@id}' && String($event.detail.rule.value || '').trim() !== '') rules.push($event.detail.rule)"}
   class="flex w-full flex-col gap-2"
 >
   <div class="flex items-center justify-between gap-2">

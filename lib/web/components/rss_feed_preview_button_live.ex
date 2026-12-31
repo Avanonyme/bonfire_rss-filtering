@@ -9,8 +9,8 @@ defmodule Bonfire.Rss.Web.RssFeedPreviewButtonLive do
   prop(feed_id, :string, default: nil)
   prop(rule_builder, :string, required: true)
 
-  data(preview, :any, default: nil)
-  data(sync_status, :any, default: nil)
+  data preview, :any, default: nil
+  data sync_status, :any, default: nil
 
   @impl true
   def update(assigns, socket) do
@@ -37,8 +37,12 @@ defmodule Bonfire.Rss.Web.RssFeedPreviewButtonLive do
   def handle_event("fetch_authors", %{"id" => id}, socket) when is_binary(id) do
     with %{id: _} = user <- current_user(socket),
          %{} = subscription <- Feeds.get(user, id) do
-      preview = socket.assigns.preview || preview_state(Feeds.preview(subscription))
-      {:noreply, assign(socket, :preview, enrich_authors(preview))}
+      preview =
+        socket.assigns.preview
+        |> ensure_preview(fn -> Feeds.preview(subscription) end)
+        |> enrich_details()
+
+      {:noreply, assign(socket, :preview, preview)}
     else
       _ -> {:noreply, socket}
     end
@@ -49,9 +53,8 @@ defmodule Bonfire.Rss.Web.RssFeedPreviewButtonLive do
 
     preview =
       with %{id: _} <- current_user(socket),
-           true <- link != "" || {:error, l("Paste the feed address first.")},
-           {:ok, result} <- Bonfire.Rss.Import.preview(link) do
-        preview_state({:ok, Bonfire.Rss.Import.add_authors(result)})
+           {:ok, base} <- ensure_link_preview(socket.assigns.preview, link) do
+        preview_state({:ok, Bonfire.Rss.Import.add_details(base)})
       else
         {:error, message} -> preview_state({:error, message})
         _ -> preview_state({:error, l("Could not fetch that feed")})
@@ -109,8 +112,21 @@ defmodule Bonfire.Rss.Web.RssFeedPreviewButtonLive do
 
   defp preview_state(_), do: %{title: nil, entries: [], error: l("Could not fetch that feed")}
 
-  defp enrich_authors(%{error: nil, entries: entries} = preview) when is_list(entries),
-    do: Bonfire.Rss.Import.add_authors(preview)
+  defp ensure_preview(%{error: nil, entries: [_ | _]} = preview, _fetch), do: preview
 
-  defp enrich_authors(preview), do: preview
+  defp ensure_preview(_preview, fetch), do: preview_state(fetch.())
+
+  defp ensure_link_preview(%{error: nil, entries: [_ | _]} = preview, _link), do: {:ok, preview}
+
+  defp ensure_link_preview(_preview, link) do
+    with true <- link != "" || {:error, l("Paste the feed address first.")},
+         {:ok, result} <- Bonfire.Rss.Import.preview(link) do
+      {:ok, preview_state({:ok, result})}
+    end
+  end
+
+  defp enrich_details(%{entries: entries} = preview) when is_list(entries),
+    do: Bonfire.Rss.Import.add_details(preview)
+
+  defp enrich_details(preview), do: preview
 end

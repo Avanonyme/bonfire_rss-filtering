@@ -174,9 +174,12 @@ defmodule Bonfire.Rss.ImportTest do
       assert message =~ "not a link to an RSS or Atom feed"
     end
 
-    test "preview can fetch missing authors from article page metadata" do
-      article =
+    test "preview can fetch missing authors and categories from article page metadata" do
+      json_article =
         ~s(<html><head><script type="application/ld+json">{"@type":"NewsArticle","author":[{"@type":"Person","name":"Jane Doe"}]}</script></head><body></body></html>)
+
+      meta_article =
+        ~s(<html><head><meta name="author" content="John Smith"><meta property="article:section" content="Société"></head><body></body></html>)
 
       Tesla.Mock.mock(fn
         %{url: @link} ->
@@ -187,26 +190,45 @@ defmodule Bonfire.Rss.ImportTest do
           }
 
         %{url: "https://blog.example.local/email-dependencies"} ->
-          %Tesla.Env{status: 200, headers: [{"content-type", "text/html"}], body: article}
+          %Tesla.Env{status: 200, headers: [{"content-type", "text/html"}], body: json_article}
+
+        %{url: "https://blog.example.local/kept-by-guid"} ->
+          %Tesla.Env{status: 200, headers: [{"content-type", "text/html"}], body: meta_article}
 
         _ ->
           %Tesla.Env{status: 404, body: ""}
       end)
 
       assert {:ok, preview} = RssImport.preview(@link)
-      enriched = RssImport.add_authors(preview)
+      enriched = RssImport.add_details(preview)
 
-      assert Enum.find(
-               enriched.entries,
-               &(&1.url == "https://blog.example.local/email-dependencies")
-             ).author ==
-               "Jane Doe"
+      second =
+        Enum.find(enriched.entries, &(&1.url == "https://blog.example.local/email-dependencies"))
+
+      assert second.author == "Jane Doe"
+      assert second.categories == ["Email"]
+
+      third = Enum.find(enriched.entries, &(&1.url == "https://blog.example.local/kept-by-guid"))
+      assert third.author == "John Smith"
+      assert third.categories == ["Société"]
 
       assert Enum.find(
                enriched.entries,
                &(&1.url == "https://blog.example.local/script-dependencies")
              ).author ==
                "Jo Writer"
+    end
+
+    test "preview suggests a missing category from the nearest titled entry" do
+      enriched =
+        RssImport.add_details(%{
+          entries: [
+            %{title: "Elixir concurrency guide", url: nil, author: nil, categories: ["Technology"]},
+            %{title: "Elixir concurrency tips", url: nil, author: nil, categories: []}
+          ]
+        })
+
+      assert Enum.at(enriched.entries, 1).categories == ["Technology"]
     end
 
     test "staging a link requires a circle" do

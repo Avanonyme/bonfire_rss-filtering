@@ -21,7 +21,7 @@
         open_btn_opts={%{"data-role" => "rss_add_feed"}}
       >
         <:open_btn>
-          <span aria-hidden="true">➕</span>
+          <#Icon iconify="ph:plus-circle-duotone" class="size-4 shrink-0 text-muted" />
           <span>{l("Add an RSS feed")}</span>
         </:open_btn>
         <p class="text-sm text-base-content/70">
@@ -84,7 +84,7 @@
         open_btn_opts={%{"data-role" => "rss_manage_feeds"}}
       >
         <:open_btn>
-          <span aria-hidden="true">⚙</span>
+          <#Icon iconify="ph:gear-six-duotone" class="size-4 shrink-0 text-muted" />
           <span>{l("Manage my feeds")}</span>
         </:open_btn>
         <div x-data="{ editing: null }" class="flex w-full flex-col gap-3">
@@ -110,7 +110,7 @@
                 aria-label={l("Edit feed")}
                 title={l("Edit feed")}
               >
-                <span aria-hidden="true">⚙</span>
+                <#Icon iconify="ph:gear-six-duotone" class="size-4 shrink-0 text-muted" />
                 <span class="sr-only">{l("Edit feed")}</span>
               </button>
             </div>
@@ -182,7 +182,7 @@
         open_btn_opts={%{"data-role" => "rss_export_feeds"}}
       >
         <:open_btn>
-          <span aria-hidden="true">📤</span>
+          <#Icon iconify="ph:arrow-square-out-duotone" class="size-4 shrink-0 text-muted" />
           <span>{l("Export a circle's feed")}</span>
         </:open_btn>
         <div class="flex w-full flex-col gap-3">
@@ -212,7 +212,7 @@
                 title={l("Copy RSS URL")}
                 aria-label={l("Copy RSS URL")}
               >
-                <#Icon iconify="ion:copy" class="size-4" />
+                <#Icon iconify="ph:copy-duotone" class="size-4 shrink-0" />
                 <span>{l("Copy RSS URL")}</span>
               </a>
               <a
@@ -224,7 +224,7 @@
                 title={l("Open RSS feed")}
                 aria-label={l("Open RSS feed")}
               >
-                <#Icon iconify="mdi:rss" class="size-4" />
+                <#Icon iconify="ph:rss" class="size-4 shrink-0" />
                 {l("Open RSS")}
               </a>
             </div>
@@ -237,7 +237,7 @@
                 title={l("Copy Atom URL")}
                 aria-label={l("Copy Atom URL")}
               >
-                <#Icon iconify="ion:copy" class="size-4" />
+                <#Icon iconify="ph:copy-duotone" class="size-4 shrink-0" />
                 <span>{l("Copy Atom URL")}</span>
               </a>
               <a
@@ -249,7 +249,7 @@
                 title={l("Open Atom feed")}
                 aria-label={l("Open Atom feed")}
               >
-                <#Icon iconify="mdi:atom" class="size-4" />
+                <#Icon iconify="ph:atom" class="size-4 shrink-0" />
                 {l("Open Atom")}
               </a>
             </div>
